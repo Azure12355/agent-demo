@@ -6,7 +6,7 @@ import { Clock, Users } from 'lucide-react'
 
 export default function PrivateChat({ agentId }: { agentId: string }) {
   const agents = useAgentStore((s) => s.agents)
-  const messages = useAgentStore((s) => s.privateMessages[agentId] ?? [])
+  const messages = useAgentStore((s) => s.privateMessages[agentId])
   const agent = agents.find((a) => a.id === agentId)
   const bottomRef = useRef<HTMLDivElement>(null)
 
@@ -71,7 +71,7 @@ export default function PrivateChat({ agentId }: { agentId: string }) {
 
       {/* Message area */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '20px 48px' }}>
-        {messages.length === 0 && (
+        {messages?.length === 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: '80px' }}>
             <img
               src={`https://api.dicebear.com/7.x/pixel-art/svg?seed=${agent?.avatarSeed ?? agentId}`}
@@ -82,7 +82,7 @@ export default function PrivateChat({ agentId }: { agentId: string }) {
             <p style={{ fontSize: '12px', color: '#CCCCCC' }}>发送消息，开始你们的协作</p>
           </div>
         )}
-        {messages.map((msg) => <MessageBubble key={msg.id} msg={msg} />)}
+        {messages?.map((msg) => <MessageBubble key={msg.id} msg={msg} />)}
         <div ref={bottomRef} />
       </div>
 
