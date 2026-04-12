@@ -1,10 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { useAgentStore } from '../../store/agentStore'
+import { useDispatcherStore } from '../../store/dispatcherStore'
 import MessageBubble from './MessageBubble'
 import MessageInput from './MessageInput'
 
 export default function GroupChat() {
   const messages = useAgentStore((s) => s.groupMessages)
+  const pendingWorkers = useDispatcherStore(s => s.pendingWorkers)
+  const isDispatching = useDispatcherStore(s => s.isDispatching())
   const bottomRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -24,6 +27,26 @@ export default function GroupChat() {
         <span style={{ fontSize: '12px', color: '#CCCCCC', marginLeft: '4px' }}>
           · 所有 Agent 都在这里
         </span>
+        {isDispatching && (
+          <div style={{
+            marginLeft: 'auto', display: 'flex', alignItems: 'center',
+            gap: '6px', fontSize: '11px', color: '#888',
+          }}>
+            <span style={{ color: '#FFB020' }}>等待回复中：</span>
+            {pendingWorkers.map(w => (
+              <span key={w.agentId} style={{
+                display: 'flex', alignItems: 'center', gap: '3px',
+                padding: '2px 8px', borderRadius: '99px',
+                backgroundColor: w.reply !== null ? 'rgba(16,185,129,0.1)' : 'rgba(255,176,32,0.1)',
+                color: w.reply !== null ? '#10B981' : '#FFB020',
+                fontSize: '11px',
+              }}>
+                {w.agentName}
+                {w.reply !== null ? ' ✅' : ' ⏳'}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Message area */}
