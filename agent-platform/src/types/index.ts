@@ -10,6 +10,8 @@ export interface Agent {
   progress?: number
   isDispatcher: boolean
   avatarSeed?: string
+  themeColor?: string  // 每个 Agent 的主题色
+  description?: string // 能力描述，用于注入花名册 prompt
 }
 
 export interface Message {
@@ -17,11 +19,17 @@ export interface Message {
   agentId: string | 'user' | 'system'
   content: string
   timestamp: number
-  type: 'text' | 'system'
+  type: 'text' | 'system' | 'dispatch' | 'report'
   targetAgentId?: string
   streaming?: boolean
   replyToContent?: string   // 引用的用户消息（Telegram 风格）
   taskId?: string           // 关联的任务 ID
+  dispatchMeta?: {
+    fromAgentId: string   // 委派方 agentId
+    toAgentId: string     // 被委派方 agentId
+    instruction: string   // 指令摘要（前 80 字）
+    depth?: number        // 调度链深度
+  }
 }
 
 export interface TaskStep {
