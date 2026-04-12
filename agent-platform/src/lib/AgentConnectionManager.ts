@@ -1,5 +1,5 @@
 /**
- * OpenClaw Gateway WebSocket 连接管理器
+ * OpenClaw Gateway WebSocket 连接管理器（多实例版）
  *
  * 握手流程：
  * 1. WS 连接建立后，Gateway 先推送 connect.challenge 事件（含 nonce）
@@ -34,7 +34,6 @@ async function generateKeyPair(): Promise<KeyPair> {
   const kp = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])
   const rawPub = await crypto.subtle.exportKey('raw', kp.publicKey)
   const pubB64u = base64url(new Uint8Array(rawPub))
-  // deviceId = SHA-256 of raw public key (hex)
   const hash = await crypto.subtle.digest('SHA-256', rawPub)
   const deviceId = Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('')
   return { privateKey: kp.privateKey, publicKey: kp.publicKey, publicKeyB64u: pubB64u, deviceId }
@@ -51,129 +50,111 @@ function base64url(buf: Uint8Array): string {
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
 }
 
-// ─── 设备身份持久化（sessionStorage，刷新后保持）─────────────────────────
+// ─── 设备身份持久化（sessionStorage，每个 endpoint 独立）──────────────────
 
-const DEVICE_KEY = 'openclaw_device_identity'
-
-interface StoredDevice {
-  deviceId: string
-  publicKeyB64u: string
-  privateKeyJwk: JsonWebKey
-}
-
-async function loadOrCreateDevice(): Promise<KeyPair & { stored: StoredDevice }> {
+async function loadOrCreateDevice(endpoint: string): Promise<KeyPair> {
+  const DEVICE_KEY = `openclaw_device_${btoa(endpoint)}`
   const raw = sessionStorage.getItem(DEVICE_KEY)
   if (raw) {
     try {
-      const stored: StoredDevice = JSON.parse(raw)
-      const privateKey = await crypto.subtle.importKey(
-        'jwk', stored.privateKeyJwk, { name: 'Ed25519' }, true, ['sign']
-      )
-      const privJwk = stored.privateKeyJwk
-      // derive public key from stored jwk (remove 'd')
-      const pubJwk = { ...privJwk, d: undefined, key_ops: ['verify'] }
+      const stored = JSON.parse(raw)
+      const privateKey = await crypto.subtle.importKey('jwk', stored.privateKeyJwk, { name: 'Ed25519' }, true, ['sign'])
+      const pubJwk = { ...stored.privateKeyJwk, d: undefined, key_ops: ['verify'] }
       delete pubJwk.d
       const publicKey = await crypto.subtle.importKey('jwk', pubJwk, { name: 'Ed25519' }, true, ['verify'])
-      return { privateKey, publicKey, publicKeyB64u: stored.publicKeyB64u, deviceId: stored.deviceId, stored }
+      return { privateKey, publicKey, publicKeyB64u: stored.publicKeyB64u, deviceId: stored.deviceId }
     } catch { /* regenerate */ }
   }
   const kp = await generateKeyPair()
   const privJwk = await crypto.subtle.exportKey('jwk', kp.privateKey)
-  const stored: StoredDevice = { deviceId: kp.deviceId, publicKeyB64u: kp.publicKeyB64u, privateKeyJwk: privJwk }
-  sessionStorage.setItem(DEVICE_KEY, JSON.stringify(stored))
-  return { ...kp, stored }
+  sessionStorage.setItem(DEVICE_KEY, JSON.stringify({ deviceId: kp.deviceId, publicKeyB64u: kp.publicKeyB64u, privateKeyJwk: privJwk }))
+  return kp
 }
 
-// ─── 连接状态 ──────────────────────────────────────────────────────────────
+// ─── 单条连接状态 ──────────────────────────────────────────────────────────
 
 interface ConnState {
+  agentId: string
   ws: WebSocket
+  url: string
+  token: string
   deviceId: string
   privateKey: CryptoKey
   publicKeyB64u: string
-  sessionKey: string   // agent:<agentId>:<clientId>
+  sessionKey: string
   streamingId: string | null
   streamingContent: string
-  lastUserMessage: string  // 最后一条用户发送的消息（用于引用）
-  pendingPrivateAgentId: string | null  // 若非空则回复存入私聊
+  lastUserMessage: string
+  pendingPrivateAgentId: string | null
+  retryCount: number
+  retryTimer: ReturnType<typeof setTimeout> | null
 }
 
 class AgentConnectionManager {
-  // 本地 Gateway 只有一个连接
-  private conn: ConnState | null = null
-  private retryTimer: ReturnType<typeof setTimeout> | null = null
-  private retryCount = 0
-  private gatewayUrl = ''
-  private gatewayToken = ''
-  // 虚拟 agent id，代表本地 openclaw 的 main agent
-  private localAgentId = '__local__'
+  // agentId → ConnState
+  private conns = new Map<string, ConnState>()
 
   // ─── 公开 API ──────────────────────────────────────────────────────────
 
-  /** 连接本地 OpenClaw Gateway */
-  async connectGateway(url: string, token: string) {
-    this.gatewayUrl = url
-    this.gatewayToken = token
-    await this._openConnection()
-  }
-
-  disconnectGateway() {
-    if (this.conn) {
-      this.conn.ws.onclose = null
-      this.conn.ws.close()
-      this.conn = null
-    }
-    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null }
-    this.retryCount = 0
-    useAgentStore.getState().updateAgentStatus(this.localAgentId, 'offline')
-  }
-
-  /** 向 main agent 发消息（群聊/工作室） */
-  sendToAgent(agentId: string, content: string): boolean {
-    if (this.conn) {
-      this.conn.lastUserMessage = content
-      this.conn.pendingPrivateAgentId = agentId
-    }
-    return this._sendChatMessage(content, `agent:main:private-${agentId}`)
-  }
-
-  broadcast(content: string, targetAgentId?: string) {
-    if (this.conn) {
-      this.conn.lastUserMessage = content
-      this.conn.pendingPrivateAgentId = null
-    }
-    const { agents } = useAgentStore.getState()
-    if (targetAgentId) {
-      this._sendChatMessage(content)
-    } else {
-      const active = agents.filter(a => a.status === 'online' || a.status === 'working')
-      if (active.length > 0) this._sendChatMessage(content)
-    }
-  }
-
-  /** 兼容旧接口：connect 单个 agent（重定向到 gateway 连接） */
   connect(agent: Agent) {
-    if (this.conn && this.conn.ws.readyState === WebSocket.OPEN) return
-    this.connectGateway(agent.endpoint, agent.token)
+    if (this.conns.has(agent.id)) {
+      const c = this.conns.get(agent.id)!
+      if (c.ws.readyState === WebSocket.OPEN || c.ws.readyState === WebSocket.CONNECTING) return
+    }
+    this._openConnection(agent.id, agent.endpoint, agent.token)
   }
 
-  disconnect(id: string) {
-    if (id === this.localAgentId) this.disconnectGateway()
+  disconnect(agentId: string) {
+    const c = this.conns.get(agentId)
+    if (c) {
+      c.ws.onclose = null
+      c.ws.close()
+      if (c.retryTimer) clearTimeout(c.retryTimer)
+      this.conns.delete(agentId)
+    }
+    useAgentStore.getState().updateAgentStatus(agentId, 'offline')
+  }
+
+  /** 群聊广播 */
+  broadcast(content: string, targetAgentId?: string) {
+    const agentId = targetAgentId ?? this._firstOnlineAgentId()
+    if (!agentId) return
+    const c = this.conns.get(agentId)
+    if (c) {
+      c.lastUserMessage = content
+      c.pendingPrivateAgentId = null
+      this._sendChatMessage(c, content)
+    }
+  }
+
+  /** 私聊 */
+  sendToAgent(agentId: string, content: string): boolean {
+    const c = this.conns.get(agentId) ?? this._firstConn()
+    if (!c) return false
+    c.lastUserMessage = content
+    c.pendingPrivateAgentId = agentId
+    return this._sendChatMessage(c, content, `agent:main:private-${agentId}`)
   }
 
   // ─── 内部实现 ──────────────────────────────────────────────────────────
 
-  private async _openConnection() {
-    const store = useAgentStore.getState()
-    // 找到 main agent 或第一个 agent 更新状态
-    const agents = store.agents
-    const agentId = agents[0]?.id ?? this.localAgentId
+  private _firstOnlineAgentId(): string | undefined {
+    const { agents } = useAgentStore.getState()
+    return agents.find(a => a.status === 'online' || a.status === 'working')?.id
+      ?? agents[0]?.id
+  }
 
+  private _firstConn(): ConnState | undefined {
+    return this.conns.values().next().value
+  }
+
+  private async _openConnection(agentId: string, url: string, token: string) {
+    const store = useAgentStore.getState()
     store.updateAgentStatus(agentId, 'connecting')
 
-    let device: Awaited<ReturnType<typeof loadOrCreateDevice>>
+    let device: KeyPair
     try {
-      device = await loadOrCreateDevice()
+      device = await loadOrCreateDevice(url)
     } catch {
       store.updateAgentStatus(agentId, 'error')
       return
@@ -181,68 +162,74 @@ class AgentConnectionManager {
 
     let ws: WebSocket
     try {
-      ws = new WebSocket(this.gatewayUrl)
+      ws = new WebSocket(url)
     } catch {
       store.updateAgentStatus(agentId, 'error')
       return
     }
 
-    const sessionKey = `agent:main:web-platform`
-
-    this.conn = {
+    const conn: ConnState = {
+      agentId,
       ws,
+      url,
+      token,
       deviceId: device.deviceId,
       privateKey: device.privateKey,
       publicKeyB64u: device.publicKeyB64u,
-      sessionKey,
+      sessionKey: 'agent:main:web-platform',
       streamingId: null,
       streamingContent: '',
       lastUserMessage: '',
       pendingPrivateAgentId: null,
+      retryCount: 0,
+      retryTimer: null,
     }
+    this.conns.set(agentId, conn)
 
     ws.onopen = () => {
-      // 等待 Gateway 发送 connect.challenge
-      console.log('[OpenClaw] WS connected, waiting for challenge...')
+      console.log(`[OpenClaw:${agentId}] WS connected, waiting for challenge...`)
     }
 
-    ws.onmessage = (e) => this._handleMessage(agentId, e.data)
+    ws.onmessage = (e) => this._handleMessage(conn, e.data)
 
     ws.onerror = (e) => {
-      console.error('[OpenClaw] WS error', e)
+      console.error(`[OpenClaw:${agentId}] WS error`, e)
       store.updateAgentStatus(agentId, 'error')
     }
 
     ws.onclose = () => {
-      console.log('[OpenClaw] WS closed, scheduling reconnect')
-      this.conn = null
+      console.log(`[OpenClaw:${agentId}] WS closed, scheduling reconnect`)
       store.updateAgentStatus(agentId, 'offline')
-      this._scheduleReconnect()
+      if (this.conns.has(agentId)) {
+        this._scheduleReconnect(conn)
+      }
     }
   }
 
-  private async _handleMessage(agentId: string, raw: string) {
+  private async _handleMessage(conn: ConnState, raw: string) {
     const store = useAgentStore.getState()
+    const agentId = conn.agentId
     let frame: Record<string, unknown>
     try { frame = JSON.parse(raw) } catch { return }
 
-    // ── 1. connect.challenge → 签名并发送 connect 请求 ──
+    // 1. connect.challenge
     if (frame.type === 'event' && frame.event === 'connect.challenge') {
       const payload = frame.payload as { nonce: string; ts: number }
-      await this._handleChallenge(payload.nonce)
+      await this._handleChallenge(conn, payload.nonce)
       return
     }
 
-    // ── 2. hello-ok → 连接成功 ──
+    // 2. hello-ok
     if (frame.type === 'res' && frame.ok === true) {
       const pl = frame.payload as Record<string, unknown>
       if (pl?.type === 'hello-ok') {
-        console.log('[OpenClaw] hello-ok received, connected!')
+        console.log(`[OpenClaw:${agentId}] hello-ok received, connected!`)
         store.updateAgentStatus(agentId, 'online')
+        conn.retryCount = 0
         store.addGroupMessage({
           id: crypto.randomUUID(),
           agentId: 'system',
-          content: '🦞 本地 OpenClaw 已连接',
+          content: `🦞 ${store.agents.find(a => a.id === agentId)?.name ?? agentId} 已连接`,
           timestamp: Date.now(),
           type: 'system',
         })
@@ -250,32 +237,26 @@ class AgentConnectionManager {
       return
     }
 
-    // ── 3. 错误响应 ──
+    // 3. 错误响应
     if (frame.type === 'res' && frame.ok === false) {
-      const err = frame.error as Record<string, unknown>
-      console.error('[OpenClaw] RPC error:', err)
+      console.error(`[OpenClaw:${agentId}] RPC error:`, frame.error)
       return
     }
 
-    // ── 4. 事件处理 ──
+    // 4. 事件
     if (frame.type === 'event') {
-      const event = frame.event as string
-      const pl = frame.payload as Record<string, unknown>
-      this._handleEvent(agentId, event, pl)
+      this._handleEvent(conn, frame.event as string, frame.payload as Record<string, unknown>)
     }
   }
 
-  private async _handleChallenge(nonce: string) {
-    if (!this.conn) return
-    const { deviceId, privateKey, publicKeyB64u } = this.conn
-    const token = this.gatewayToken
+  private async _handleChallenge(conn: ConnState, nonce: string) {
+    const { deviceId, privateKey, publicKeyB64u, token } = conn
     const signedAtMs = Date.now()
     const clientId = 'openclaw-control-ui'
     const clientMode = 'webchat'
     const role = 'operator'
     const scopes = ['operator.admin']
 
-    // payload v2 格式：version|deviceId|clientId|clientMode|role|scopes|signedAtMs|token|nonce
     const payloadStr = [
       'v2', deviceId, clientId, clientMode, role,
       scopes.join(','), String(signedAtMs), token, nonce
@@ -283,19 +264,14 @@ class AgentConnectionManager {
 
     const signature = await signPayload(privateKey, payloadStr)
 
-    this._sendFrame({
+    this._sendFrame(conn, {
       type: 'req',
       id: crypto.randomUUID(),
       method: 'connect',
       params: {
         minProtocol: 3,
         maxProtocol: 3,
-        client: {
-          id: clientId,
-          version: '1.0.0',
-          platform: 'web',
-          mode: clientMode,
-        },
+        client: { id: clientId, version: '1.0.0', platform: 'web', mode: clientMode },
         role,
         scopes,
         caps: [],
@@ -304,63 +280,40 @@ class AgentConnectionManager {
         auth: { token },
         locale: 'zh-CN',
         userAgent: 'agent-platform-web/1.0.0',
-        device: {
-          id: deviceId,
-          publicKey: publicKeyB64u,
-          signature,
-          signedAt: signedAtMs,
-          nonce,
-        },
+        device: { id: deviceId, publicKey: publicKeyB64u, signature, signedAt: signedAtMs, nonce },
       },
     })
   }
 
-  private _handleEvent(agentId: string, event: string, pl: Record<string, unknown>) {
+  private _handleEvent(conn: ConnState, event: string, pl: Record<string, unknown>) {
     const store = useAgentStore.getState()
-    const conn = this.conn!
-
-    // 根据是否为私聊决定消息存储位置
+    const agentId = conn.agentId
     const privateAgentId = conn.pendingPrivateAgentId
+
     const addMessage = (msg: Parameters<typeof store.addGroupMessage>[0]) => {
-      if (privateAgentId) {
-        store.addPrivateMessage(privateAgentId, msg)
-      } else {
-        store.addGroupMessage(msg)
-      }
+      if (privateAgentId) store.addPrivateMessage(privateAgentId, msg)
+      else store.addGroupMessage(msg)
     }
     const updateStreaming = (msgId: string, text: string) => {
-      if (privateAgentId) {
-        store.updateStreamingMessage(msgId, text, privateAgentId)
-      } else {
-        store.updateStreamingMessage(msgId, text)
-      }
+      if (privateAgentId) store.updateStreamingMessage(msgId, text, privateAgentId)
+      else store.updateStreamingMessage(msgId, text)
     }
     const finalizeStreaming = (msgId: string) => {
-      if (privateAgentId) {
-        store.finalizeStreamingMessage(msgId, privateAgentId)
-      } else {
-        store.finalizeStreamingMessage(msgId)
-      }
+      if (privateAgentId) store.finalizeStreamingMessage(msgId, privateAgentId)
+      else store.finalizeStreamingMessage(msgId)
     }
 
-    // ── chat 事件（官方 WebSocket 推送）──
-    // state='delta': 累积流式文本（pl.message 为当前全文）
-    // state='final'/'aborted'/'error': 结束
+    // chat 事件
     if (event === 'chat') {
       const state = pl?.state as string
       if (state === 'delta') {
-        // message 字段为累积全文（非 delta）
         const text = extractTextFromMessage(pl?.message)
         if (text) {
           if (!conn.streamingId) {
             const msgId = crypto.randomUUID()
             conn.streamingId = msgId
             conn.streamingContent = text
-            addMessage({
-              id: msgId, agentId, content: text,
-              timestamp: Date.now(), type: 'text', streaming: true,
-              replyToContent: conn.lastUserMessage || undefined,
-            })
+            addMessage({ id: msgId, agentId, content: text, timestamp: Date.now(), type: 'text', streaming: true, replyToContent: conn.lastUserMessage || undefined })
           } else {
             conn.streamingContent = text
             updateStreaming(conn.streamingId, text)
@@ -370,11 +323,7 @@ class AgentConnectionManager {
         return
       }
       if (state === 'final' || state === 'aborted' || state === 'error') {
-        if (conn.streamingId) {
-          finalizeStreaming(conn.streamingId)
-          conn.streamingId = null
-          conn.streamingContent = ''
-        }
+        if (conn.streamingId) { finalizeStreaming(conn.streamingId); conn.streamingId = null; conn.streamingContent = '' }
         store.finalizeAllStreaming()
         store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
         return
@@ -382,12 +331,10 @@ class AgentConnectionManager {
       return
     }
 
-    // ── agent 事件（流式 delta，payload.stream='assistant'）──
+    // agent 事件
     if (event === 'agent') {
       const stream = pl?.stream as string
       const phase = (pl?.data as Record<string, unknown>)?.phase as string
-
-      // lifecycle end → 结束流式
       if (stream === 'lifecycle' && phase === 'end') {
         if (conn.streamingId) {
           updateStreaming(conn.streamingId, conn.streamingContent)
@@ -399,21 +346,15 @@ class AgentConnectionManager {
         store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
         return
       }
-
       if (stream === 'assistant') {
         const data = pl?.data as Record<string, unknown>
-        // text 字段为累积全文
         const text = (data?.text ?? '') as string
         if (text) {
           if (!conn.streamingId) {
             const msgId = crypto.randomUUID()
             conn.streamingId = msgId
             conn.streamingContent = text
-            addMessage({
-              id: msgId, agentId, content: text,
-              timestamp: Date.now(), type: 'text', streaming: true,
-              replyToContent: conn.lastUserMessage || undefined,
-            })
+            addMessage({ id: msgId, agentId, content: text, timestamp: Date.now(), type: 'text', streaming: true, replyToContent: conn.lastUserMessage || undefined })
           } else {
             conn.streamingContent = text
             updateStreaming(conn.streamingId, text)
@@ -424,38 +365,31 @@ class AgentConnectionManager {
       return
     }
 
-    // ── tool 调用（显示 working 状态）──
+    // tool 调用
     if (event === 'session.tool' || event === 'agent.tool') {
       const toolName = (pl?.toolName ?? pl?.name ?? 'tool') as string
       const toolId = (pl?.toolUseId ?? crypto.randomUUID()) as string
-      const task: Task = {
-        id: toolId, agentId, name: toolName,
-        status: 'running', startTime: Date.now(),
-      }
+      const task: Task = { id: toolId, agentId, name: toolName, status: 'running', startTime: Date.now() }
       store.addTask(task)
       store.updateAgentStatus(agentId, 'working', { currentTask: toolName })
       return
     }
 
-    // ── 关机 ──
     if (event === 'shutdown') {
       store.updateAgentStatus(agentId, 'offline')
     }
   }
 
-  private _sendChatMessage(content: string, sessionKey?: string): boolean {
-    if (!this.conn || this.conn.ws.readyState !== WebSocket.OPEN) return false
-    const { agents } = useAgentStore.getState()
-    const agentId = agents[0]?.id ?? this.localAgentId
-    useAgentStore.getState().updateAgentStatus(agentId, 'working')
-
-    this._sendFrame({
+  private _sendChatMessage(conn: ConnState, content: string, sessionKey?: string): boolean {
+    if (conn.ws.readyState !== WebSocket.OPEN) return false
+    store_updateWorking(conn.agentId)
+    this._sendFrame(conn, {
       type: 'req',
       id: crypto.randomUUID(),
       method: 'chat.send',
       params: {
         message: content,
-        sessionKey: sessionKey ?? this.conn.sessionKey,
+        sessionKey: sessionKey ?? conn.sessionKey,
         idempotencyKey: crypto.randomUUID(),
         deliver: false,
       },
@@ -463,18 +397,25 @@ class AgentConnectionManager {
     return true
   }
 
-  private _sendFrame(frame: unknown) {
-    if (!this.conn || this.conn.ws.readyState !== WebSocket.OPEN) return
-    this.conn.ws.send(JSON.stringify(frame))
+  private _sendFrame(conn: ConnState, frame: unknown) {
+    if (conn.ws.readyState !== WebSocket.OPEN) return
+    conn.ws.send(JSON.stringify(frame))
   }
 
-  private _scheduleReconnect() {
-    if (!this.gatewayUrl) return
-    const delay = Math.min(RECONNECT_BASE * Math.pow(2, this.retryCount), RECONNECT_MAX)
-    this.retryCount++
-    console.log(`[OpenClaw] reconnecting in ${delay}ms (attempt ${this.retryCount})`)
-    this.retryTimer = setTimeout(() => this._openConnection(), delay)
+  private _scheduleReconnect(conn: ConnState) {
+    const delay = Math.min(RECONNECT_BASE * Math.pow(2, conn.retryCount), RECONNECT_MAX)
+    conn.retryCount++
+    console.log(`[OpenClaw:${conn.agentId}] reconnecting in ${delay}ms (attempt ${conn.retryCount})`)
+    conn.retryTimer = setTimeout(() => {
+      if (this.conns.has(conn.agentId)) {
+        this._openConnection(conn.agentId, conn.url, conn.token)
+      }
+    }, delay)
   }
+}
+
+function store_updateWorking(agentId: string) {
+  useAgentStore.getState().updateAgentStatus(agentId, 'working')
 }
 
 export const agentManager = new AgentConnectionManager()
