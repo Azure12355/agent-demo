@@ -24,7 +24,7 @@ const inputStyle: React.CSSProperties = {
 
 export default function ConnectPage() {
   const { agents, addAgent, removeAgent } = useAgentStore()
-  const [form, setForm] = useState({ name: '', endpoint: 'ws://192.168.1.x:18789', token: '' })
+  const [form, setForm] = useState({ name: '', endpoint: 'ws://192.168.1.x:18789', token: '', description: '' })
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<'ok' | 'fail' | null>(null)
   const [localStatus, setLocalStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle')
@@ -67,8 +67,10 @@ export default function ConnectPage() {
       name: '灵光',
       endpoint: LOCAL_GW,
       token: LOCAL_TOKEN,
+      description: '通用型调度 Agent，负责任务分析、拆解与协调，擅长综合各方结果输出最终答案',
       isDispatcher: agents.length === 0,
       avatarSeed: 'lingg',
+      themeColor: '#3B82F6',  // 蓝色
     }
     addAgent(agent)
     agentManager.connect({ ...agent, status: 'offline' })
@@ -95,8 +97,10 @@ export default function ConnectPage() {
       name: '小灵',
       endpoint: XILING_GW,
       token: XILING_TOKEN,
+      description: '代码生成与调试专家，擅长 Python、TypeScript，熟悉爬虫、数据处理、脚本自动化',
       isDispatcher: false,
       avatarSeed: 'xiling',
+      themeColor: '#8B5CF6',  // 紫色
     }
     addAgent(agent)
     agentManager.connect({ ...agent, status: 'offline' })
@@ -136,12 +140,13 @@ export default function ConnectPage() {
       name: form.name,
       endpoint: form.endpoint,
       token: form.token,
+      description: form.description,
       isDispatcher: agents.length === 0,
       avatarSeed: form.name,
     }
     addAgent(agent)
     agentManager.connect({ ...agent, status: 'offline' })
-    setForm({ name: '', endpoint: 'ws://192.168.1.x:18789', token: '' })
+    setForm({ name: '', endpoint: 'ws://192.168.1.x:18789', token: '', description: '' })
     setTestResult(null)
   }
 
@@ -372,6 +377,14 @@ export default function ConnectPage() {
               onFocus={(e) => { e.target.style.borderColor = '#FF5A2D'; e.target.style.backgroundColor = '#FFFFFF' }}
               onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#FAFAFA' }}
             />
+            <input
+              style={inputStyle}
+              placeholder="能力描述（可选）：擅长 Python 代码生成、数据处理..."
+              value={form.description}
+              onChange={(e) => setForm(f => ({ ...f, description: e.target.value }))}
+              onFocus={(e) => { e.target.style.borderColor = '#FF5A2D'; e.target.style.backgroundColor = '#FFFFFF' }}
+              onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#FAFAFA' }}
+            />
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '4px' }}>
               <button
                 onClick={handleTest}
@@ -448,7 +461,7 @@ export default function ConnectPage() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
                       <span style={{ fontSize: '13px', fontWeight: 600, color: '#1A1A1A' }}>{agent.name}</span>
                       {agent.isDispatcher && (
-                        <span style={{ fontSize: '10px', backgroundColor: 'rgba(255,90,45,0.1)', color: '#FF5A2D', padding: '1px 6px', borderRadius: '4px', fontWeight: 500 }}>调度</span>
+                        <span style={{ fontSize: '10px', backgroundColor: `${agent.themeColor ?? '#FF5A2D'}1A`, color: agent.themeColor ?? '#FF5A2D', padding: '1px 6px', borderRadius: '4px', fontWeight: 500 }}>调度</span>
                       )}
                       <span style={{ fontSize: '11px', color: STATUS_COLOR[agent.status] }}>
                         {STATUS_LABEL[agent.status] ?? agent.status}
