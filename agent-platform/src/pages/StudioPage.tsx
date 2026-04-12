@@ -230,11 +230,11 @@ function ZoneLabel({ x, y, text }: { x: number; y: number; text: string }) {
 
 // ─── Agent lobster sprite ─────────────────────────────────────────────
 const ZONE_POSITIONS: Record<string, { x: number; y: number }[]> = {
-  meeting:  [{ x: 28, y: 32 }, { x: 38, y: 32 }, { x: 48, y: 32 }, { x: 28, y: 44 }, { x: 38, y: 44 }],
-  working:  [{ x: 88, y: 28 }, { x: 108, y: 28 }, { x: 88, y: 52 }, { x: 108, y: 52 }, { x: 128, y: 28 }],
-  lounge:   [{ x: 170, y: 90 }, { x: 185, y: 90 }, { x: 200, y: 90 }, { x: 170, y: 105 }, { x: 185, y: 105 }],
-  kitchen:  [{ x: 170, y: 32 }, { x: 183, y: 32 }, { x: 196, y: 32 }, { x: 170, y: 45 }, { x: 183, y: 45 }],
-  door:     [{ x: 10, y: 60 }, { x: 10, y: 70 }, { x: 10, y: 80 }],
+  meeting:  [{ x: 28, y: 38 }, { x: 40, y: 38 }, { x: 52, y: 38 }, { x: 28, y: 52 }, { x: 40, y: 52 }],
+  working:  [{ x: 90, y: 34 }, { x: 110, y: 34 }, { x: 90, y: 58 }, { x: 110, y: 58 }, { x: 130, y: 34 }],
+  lounge:   [{ x: 172, y: 104 }, { x: 188, y: 104 }, { x: 204, y: 104 }, { x: 172, y: 118 }, { x: 188, y: 118 }],
+  kitchen:  [{ x: 170, y: 38 }, { x: 183, y: 38 }, { x: 196, y: 38 }, { x: 170, y: 52 }, { x: 183, y: 52 }],
+  door:     [{ x: 12, y: 68 }, { x: 12, y: 80 }, { x: 12, y: 92 }],
 }
 
 function getZoneForAgent(status: string, isDispatcher: boolean): string {
@@ -245,78 +245,188 @@ function getZoneForAgent(status: string, isDispatcher: boolean): string {
   return 'kitchen'
 }
 
-function LobsterAgent({ x, y, name, status, isDispatcher, seed }: {
-  x: number; y: number; name: string; status: string; isDispatcher: boolean; seed?: string
+function LobsterAgent({ x, y, name, status, isDispatcher, currentTask, seed }: {
+  x: number; y: number; name: string; status: string; isDispatcher: boolean; currentTask?: string; seed?: string
 }) {
   const STATUS_COLOR: Record<string, string> = {
-    online: '#2FBF71', working: '#FF5A2D', connecting: '#FFB020', offline: '#888', error: '#E23D2D',
+    online: '#22C55E', working: '#F97316', connecting: '#EAB308', offline: '#6B7280', error: '#EF4444',
   }
+  const STATUS_BG: Record<string, string> = {
+    online: 'rgba(34,197,94,0.15)', working: 'rgba(249,115,22,0.18)', connecting: 'rgba(234,179,8,0.15)',
+    offline: 'rgba(107,114,128,0.12)', error: 'rgba(239,68,68,0.15)',
+  }
+  const STATUS_ZH: Record<string, string> = {
+    online: '空闲', working: '工作中', connecting: '连接中', offline: '离线', error: '错误',
+  }
+
+  const dotColor = STATUS_COLOR[status] ?? '#6B7280'
+  const isWorking = status === 'working'
+  const isOffline = status === 'offline'
+
+  // 截断任务文本，适配气泡宽度
+  const taskText = currentTask ? (currentTask.length > 16 ? currentTask.slice(0, 16) + '…' : currentTask) : ''
 
   return (
     <div style={{
       position: 'absolute',
-      left: x * PX - 16,
-      top: y * PX - 36,
+      left: x * PX - 20,
+      top: y * PX - 60,
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',
       gap: 0,
       zIndex: 20,
       transition: 'left 1.5s cubic-bezier(0.4,0,0.2,1), top 1.5s cubic-bezier(0.4,0,0.2,1)',
-      filter: status === 'offline' ? 'grayscale(1) opacity(0.4)' : 'none',
+      filter: isOffline ? 'grayscale(1) opacity(0.35)' : 'none',
     }}>
-      {/* Name tag */}
+
+      {/* ── 任务气泡（working 时显示） ── */}
       <div style={{
-        backgroundColor: 'rgba(0,0,0,0.7)',
-        color: '#FFF',
-        fontSize: '5px',
-        fontFamily: '"Press Start 2P", monospace',
-        padding: '2px 4px',
-        borderRadius: '2px',
-        marginBottom: '2px',
-        maxWidth: '52px',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        whiteSpace: 'nowrap',
+        position: 'relative',
+        maxWidth: '90px',
+        marginBottom: '3px',
+        opacity: isWorking && taskText ? 1 : 0,
+        transform: isWorking && taskText ? 'translateY(0) scale(1)' : 'translateY(4px) scale(0.92)',
+        transition: 'opacity 0.25s ease, transform 0.25s ease',
+        pointerEvents: 'none',
       }}>
-        {isDispatcher ? '👑' : ''}{name.slice(0, 8)}
+        <div style={{
+          backgroundColor: '#FFFFFF',
+          border: '1.5px solid rgba(0,0,0,0.10)',
+          borderRadius: '8px',
+          padding: '4px 7px',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.14), 0 0 0 1px rgba(249,115,22,0.15)',
+          fontFamily: '"Press Start 2P", monospace',
+          fontSize: '5px',
+          color: '#1A1A1A',
+          lineHeight: '1.7',
+          whiteSpace: 'nowrap',
+          letterSpacing: '0.2px',
+          animation: isWorking ? 'bubblePop 0.3s ease' : 'none',
+        }}>
+          {taskText || '处理中…'}
+        </div>
+        {/* 气泡尾巴（三角形朝下，指向角色） */}
+        <div style={{
+          position: 'absolute',
+          bottom: '-5px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: 0,
+          height: 0,
+          borderLeft: '4px solid transparent',
+          borderRight: '4px solid transparent',
+          borderTop: '5px solid #FFFFFF',
+          filter: 'drop-shadow(0 1px 1px rgba(0,0,0,0.08))',
+        }} />
+        {/* 气泡尾巴描边 */}
+        <div style={{
+          position: 'absolute',
+          bottom: '-7px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: 0,
+          height: 0,
+          borderLeft: '5px solid transparent',
+          borderRight: '5px solid transparent',
+          borderTop: '6px solid rgba(0,0,0,0.10)',
+          zIndex: -1,
+        }} />
       </div>
 
-      {/* Status dot */}
+      {/* ── 名字 + 状态标签 ── */}
       <div style={{
-        width: 4, height: 4,
-        borderRadius: '50%',
-        backgroundColor: STATUS_COLOR[status] ?? '#888',
-        marginBottom: 1,
-        boxShadow: `0 0 4px ${STATUS_COLOR[status] ?? '#888'}`,
-      }} />
-
-      {/* Pixel lobster avatar */}
-      <img
-        src={`https://api.dicebear.com/7.x/pixel-art/svg?seed=${seed ?? name}&backgroundColor=transparent`}
-        style={{
-          width: 32, height: 32,
-          imageRendering: 'pixelated',
-          animation: status === 'working' ? 'agentBob 0.6s steps(2) infinite' : 'none',
-        }}
-        alt={name}
-      />
-
-      {/* Task bubble */}
-      {status === 'working' && (
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: '2px',
+        marginBottom: '3px',
+      }}>
+        {/* 名字行（调度员加皇冠+高亮底色） */}
         <div style={{
-          backgroundColor: '#FF5A2D',
-          color: 'white',
-          fontSize: '5px',
-          fontFamily: '"Press Start 2P", monospace',
-          padding: '2px 4px',
-          borderRadius: '2px',
-          marginTop: '2px',
-          animation: 'pulse 1s infinite',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '2px',
+          backgroundColor: isDispatcher ? 'rgba(234,179,8,0.22)' : 'rgba(0,0,0,0.62)',
+          border: isDispatcher ? '1px solid rgba(234,179,8,0.5)' : '1px solid rgba(255,255,255,0.08)',
+          borderRadius: '3px',
+          padding: '2px 5px',
         }}>
-          WORKING
+          {isDispatcher && (
+            <span style={{ fontSize: '7px', lineHeight: 1 }}>👑</span>
+          )}
+          <span style={{
+            fontFamily: '"Press Start 2P", monospace',
+            fontSize: '5.5px',
+            color: isDispatcher ? '#FDE68A' : '#FFFFFF',
+            letterSpacing: '0.3px',
+            whiteSpace: 'nowrap',
+            maxWidth: '56px',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}>
+            {name.slice(0, 8)}
+          </span>
         </div>
-      )}
+
+        {/* 状态徽章 */}
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '2px',
+          backgroundColor: STATUS_BG[status] ?? 'rgba(107,114,128,0.12)',
+          border: `1px solid ${dotColor}40`,
+          borderRadius: '20px',
+          padding: '1px 5px',
+        }}>
+          {/* 状态圆点 */}
+          <div style={{
+            width: 4, height: 4,
+            borderRadius: '50%',
+            backgroundColor: dotColor,
+            flexShrink: 0,
+            boxShadow: isWorking ? `0 0 5px ${dotColor}` : `0 0 3px ${dotColor}80`,
+            animation: isWorking ? 'dotPulse 1s ease-in-out infinite' : 'none',
+          }} />
+          <span style={{
+            fontFamily: '"Press Start 2P", monospace',
+            fontSize: '4.5px',
+            color: dotColor,
+            letterSpacing: '0.2px',
+            whiteSpace: 'nowrap',
+          }}>
+            {STATUS_ZH[status] ?? status}
+          </span>
+        </div>
+      </div>
+
+      {/* ── 像素头像 ── */}
+      <div style={{
+        position: 'relative',
+        width: 32, height: 32,
+      }}>
+        {/* working 时的光晕环 */}
+        {isWorking && (
+          <div style={{
+            position: 'absolute',
+            inset: '-3px',
+            borderRadius: '50%',
+            border: `2px solid ${dotColor}`,
+            animation: 'ringPulse 1.2s ease-in-out infinite',
+            pointerEvents: 'none',
+          }} />
+        )}
+        <img
+          src={`https://api.dicebear.com/7.x/pixel-art/svg?seed=${seed ?? name}&backgroundColor=transparent`}
+          style={{
+            width: 32, height: 32,
+            imageRendering: 'pixelated',
+            borderRadius: '4px',
+            animation: isWorking ? 'agentBob 0.55s steps(2) infinite' : 'none',
+          }}
+          alt={name}
+        />
+      </div>
     </div>
   )
 }
@@ -366,13 +476,23 @@ export function PixelOffice({ containerRef }: { containerRef: RefObject<HTMLDivE
   return (
     <>
       <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
         @keyframes agentBob {
           0%  { transform: translateY(0px); }
           50% { transform: translateY(-2px); }
         }
-        @keyframes pulse {
-          0%, 100% { opacity: 1; }
-          50% { opacity: 0.6; }
+        @keyframes dotPulse {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.7; transform: scale(1.4); }
+        }
+        @keyframes ringPulse {
+          0%, 100% { opacity: 0.8; transform: scale(1); }
+          50% { opacity: 0.3; transform: scale(1.15); }
+        }
+        @keyframes bubblePop {
+          0%   { transform: scale(0.8); opacity: 0; }
+          60%  { transform: scale(1.06); }
+          100% { transform: scale(1); opacity: 1; }
         }
         @keyframes screenBlink {
           0%, 90%, 100% { opacity: 1; }
@@ -533,6 +653,7 @@ export function PixelOffice({ containerRef }: { containerRef: RefObject<HTMLDivE
               name={agent.name}
               status={agent.status}
               isDispatcher={agent.isDispatcher}
+              currentTask={agent.currentTask}
               seed={agent.avatarSeed ?? agent.name}
             />
           )
@@ -665,7 +786,8 @@ export default function StudioPage() {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          backgroundColor: '#1A1A2E',
+          backgroundColor: '#12121F',
+        background: 'radial-gradient(ellipse at 60% 40%, #1E1E3A 0%, #0D0D1A 100%)',
           overflow: 'hidden',
           position: 'relative',
         }}
