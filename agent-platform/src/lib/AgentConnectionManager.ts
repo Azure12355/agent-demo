@@ -9,7 +9,7 @@
  */
 
 import { useAgentStore } from '../store/agentStore'
-import type { Agent, Task, TaskStep } from '../types'
+import type { Agent, TaskStep } from '../types'
 import { useDispatcherStore } from '../store/dispatcherStore'
 import { extractMentions, buildWorkerMessage, buildSummaryMessage } from './dispatcherProtocol'
 

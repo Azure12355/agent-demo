@@ -16,7 +16,6 @@ export default function MessageInput({ mode, forceCompact }: { mode: 'group' | s
   const toolbarRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const agents = useAgentStore((s) => s.agents)
-  const dispatcherStore = useDispatcherStore()
   const dispatcher = agents.find(a => a.isDispatcher)
   const { addGroupMessage, addPrivateMessage } = useAgentStore()
 
