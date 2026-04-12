@@ -3,6 +3,8 @@ import { useAgentStore } from '../../store/agentStore'
 import { agentManager } from '../../lib/AgentConnectionManager'
 import type { Message } from '../../types'
 import { ChevronDown } from 'lucide-react'
+import { useDispatcherStore } from '../../store/dispatcherStore'
+import { buildDispatcherMessage } from '../../lib/dispatcherProtocol'
 
 export default function MessageInput({ mode, forceCompact }: { mode: 'group' | string; forceCompact?: boolean }) {
   const [text, setText] = useState('')
@@ -14,6 +16,8 @@ export default function MessageInput({ mode, forceCompact }: { mode: 'group' | s
   const toolbarRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const agents = useAgentStore((s) => s.agents)
+  const dispatcherStore = useDispatcherStore()
+  const dispatcher = agents.find(a => a.isDispatcher)
   const { addGroupMessage, addPrivateMessage } = useAgentStore()
 
   useEffect(() => {
@@ -54,7 +58,16 @@ export default function MessageInput({ mode, forceCompact }: { mode: 'group' | s
       addGroupMessage(userMsg)
       const atMatch = content.match(/@(\S+)/)
       const target = atMatch ? agents.find((a) => a.name === atMatch[1])?.id : undefined
-      agentManager.broadcast(content, target, msgId)
+      // 有 Dispatcher 且在线时，记录原始消息并走调度模式
+      if (dispatcher && (dispatcher.status === 'online' || dispatcher.status === 'working') && !target) {
+        // 记录本轮用户原始消息，供后续 Worker 上下文注入使用
+        useDispatcherStore.getState().startDispatch([], content, dispatcher.id)
+        const groupMessages = useAgentStore.getState().groupMessages
+        const injected = buildDispatcherMessage(content, dispatcher, agents, groupMessages)
+        agentManager.broadcast(injected, dispatcher.id, msgId)
+      } else {
+        agentManager.broadcast(content, target, msgId)
+      }
     } else {
       addPrivateMessage(mode, userMsg)
       agentManager.sendToAgent(mode, content, msgId)
