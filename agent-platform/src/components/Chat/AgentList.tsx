@@ -252,6 +252,7 @@ export default function AgentList() {
             active={activeChat === agent.id}
             onClick={() => setActiveChat(agent.id)}
             status={agent.status}
+            isDispatcher={agent.isDispatcher}
           />
         ))}
 
@@ -269,7 +270,7 @@ export default function AgentList() {
 }
 
 function ConvItem({
-  avatar, name, sub, active, onClick, status, showDot,
+  avatar, name, sub, active, onClick, status, showDot, isDispatcher,
 }: {
   avatar: React.ReactNode
   name: string
@@ -278,6 +279,7 @@ function ConvItem({
   onClick: () => void
   status?: string
   showDot?: boolean
+  isDispatcher?: boolean
 }) {
   const DOT_COLOR: Record<string, string> = {
     online: '#2FBF71', working: '#FF5A2D', connecting: '#FFB020', offline: '#CCC', error: '#E23D2D',
@@ -288,16 +290,18 @@ function ConvItem({
       onClick={onClick}
       style={{
         width: '100%', display: 'flex', alignItems: 'center', gap: '10px',
-        padding: '8px 10px', border: 'none', cursor: 'pointer', textAlign: 'left',
-        backgroundColor: active ? '#FFFFFF' : 'transparent',
-        borderRadius: '10px', boxShadow: active ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
+        padding: '8px 10px', cursor: 'pointer', textAlign: 'left',
+        backgroundColor: active ? (isDispatcher ? 'rgba(99,102,241,0.08)' : '#FFFFFF') : 'transparent',
+        borderRadius: '10px',
+        boxShadow: active ? (isDispatcher ? '0 1px 6px rgba(99,102,241,0.15)' : '0 1px 4px rgba(0,0,0,0.06)') : 'none',
+        border: isDispatcher ? `1px solid ${active ? 'rgba(99,102,241,0.25)' : 'transparent'}` : '1px solid transparent',
         transition: 'all 0.12s',
       }}
-      onMouseEnter={(e) => { if (!active) (e.currentTarget as HTMLElement).style.backgroundColor = 'rgba(255,255,255,0.6)' }}
-      onMouseLeave={(e) => { if (!active) (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent' }}
+      onMouseEnter={(e) => { if (!active) e.currentTarget.style.backgroundColor = isDispatcher ? 'rgba(99,102,241,0.05)' : 'rgba(255,255,255,0.6)' }}
+      onMouseLeave={(e) => { if (!active) e.currentTarget.style.backgroundColor = 'transparent' }}
     >
       <div style={{ position: 'relative', flexShrink: 0 }}>
-        <div style={{ width: '36px', height: '36px', borderRadius: '50%', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#F0F0F0' }}>
+        <div style={{ width: '36px', height: '36px', borderRadius: '50%', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#F0F0F0', boxShadow: isDispatcher ? '0 0 0 2px #6366F1, 0 0 8px rgba(99,102,241,0.4)' : 'none' }}>
           {avatar}
         </div>
         {(status || showDot) && (
@@ -310,7 +314,14 @@ function ConvItem({
         )}
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: '13px', fontWeight: 500, color: '#1A1A1A', marginBottom: '2px' }}>{name}</div>
+        <div style={{ fontSize: '13px', fontWeight: 500, color: isDispatcher ? '#4F46E5' : '#1A1A1A', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+          {name}
+          {isDispatcher && (
+            <span style={{ fontSize: '9px', backgroundColor: '#6366F1', color: '#FFF', padding: '1px 5px', borderRadius: '4px', fontWeight: 600, letterSpacing: '0.3px' }}>
+              调度
+            </span>
+          )}
+        </div>
         {sub && <div style={{ fontSize: '11px', color: '#AAAAAA', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub}</div>}
       </div>
     </button>
