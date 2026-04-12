@@ -10,6 +10,8 @@
 
 import { useAgentStore } from '../store/agentStore'
 import type { Agent, Task, TaskStep } from '../types'
+import { useDispatcherStore } from '../store/dispatcherStore'
+import { extractMentions, buildWorkerMessage, buildSummaryMessage } from './dispatcherProtocol'
 
 const RECONNECT_BASE = 2000
 const RECONNECT_MAX = 30000
@@ -391,7 +393,12 @@ class AgentConnectionManager {
         return
       }
       if (state === 'final' || state === 'aborted' || state === 'error') {
+        const finalContent = conn.streamingContent
         if (conn.streamingId) { finalizeStreaming(conn.streamingId); conn.streamingId = null; conn.streamingContent = '' }
+        // 调度路由：检测 @mention 并路由 Worker
+        if (state === 'final' && finalContent) {
+          this._handleDispatchRouting(agentId, finalContent)
+        }
         store.finalizeAllStreaming()
         store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
         this._clearWorkingTimer(conn)
@@ -408,39 +415,97 @@ class AgentConnectionManager {
     // agent 事件
     if (event === 'agent') {
       const stream = pl?.stream as string
-      const phase = (pl?.data as Record<string, unknown>)?.phase as string
-      if (stream === 'lifecycle' && phase === 'end') {
-        if (conn.streamingId) {
-          updateStreaming(conn.streamingId, conn.streamingContent)
-          finalizeStreaming(conn.streamingId)
-          conn.streamingId = null
-          conn.streamingContent = ''
+      const data = pl?.data as Record<string, unknown> | undefined
+      const phase = (data?.phase ?? data?.state) as string | undefined
+      // 打印所有 agent 事件，便于排查字段结构
+      console.log(`[OpenClaw:${agentId}] agent stream=${stream} phase=${phase}`, JSON.stringify(pl).slice(0, 400))
+
+      // ─── lifecycle ────────────────────────────────────────────────────
+      if (stream === 'lifecycle') {
+        if (phase === 'start') {
+          this._resetWorkingTimer(conn)
+          if (conn.currentTaskId) store.updateTask(conn.currentTaskId, { status: 'running' })
+          return
         }
-        store.finalizeAllStreaming()
-        store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
-        this._clearWorkingTimer(conn)
-        if (conn.currentTaskId) {
-          store.finalizeTaskSteps(conn.currentTaskId)
-          store.updateTask(conn.currentTaskId, { status: 'done', endTime: Date.now() })
-          conn.currentTaskId = null
+        if (phase === 'end') {
+          const lifecycleContent = conn.streamingContent
+          if (conn.streamingId) {
+            updateStreaming(conn.streamingId, lifecycleContent)
+            finalizeStreaming(conn.streamingId)
+            conn.streamingId = null
+            conn.streamingContent = ''
+          }
+          // 调度路由：检测 @mention 并路由 Worker
+          if (lifecycleContent) {
+            this._handleDispatchRouting(agentId, lifecycleContent)
+          }
+          store.finalizeAllStreaming()
+          store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
+          this._clearWorkingTimer(conn)
+          if (conn.currentTaskId) {
+            store.finalizeTaskSteps(conn.currentTaskId)
+            store.updateTask(conn.currentTaskId, { status: 'done', endTime: Date.now() })
+            conn.currentTaskId = null
+          }
+          return
         }
         return
       }
-      if (stream === 'lifecycle' && phase === 'start') {
-        if (conn.currentTaskId) {
-          store.updateTask(conn.currentTaskId, { status: 'running' })
+
+      // ─── tool ─────────────────────────────────────────────────────────
+      if (stream === 'tool') {
+        this._resetWorkingTimer(conn)
+        const toolName = (data?.toolName ?? data?.name ?? data?.tool ?? 'tool') as string
+        const toolId = (data?.toolUseId ?? data?.id ?? data?.useId ?? toolName + '_' + Date.now()) as string
+        const label = getToolLabel(toolName)
+
+        if (!phase || phase === 'start' || phase === 'call' || phase === 'input') {
+          if (conn.currentTaskId) {
+            const step: TaskStep = { id: toolId, toolName, label, status: 'running', startTime: Date.now() }
+            store.addTaskStep(conn.currentTaskId, step)
+          }
+          store.updateAgentStatus(agentId, 'working', { currentTask: label })
+        } else if (phase === 'end' || phase === 'result' || phase === 'done' || phase === 'output') {
+          if (conn.currentTaskId) store.updateTaskStep(conn.currentTaskId, toolId, { status: 'done', endTime: Date.now() })
+        } else if (phase === 'error') {
+          if (conn.currentTaskId) store.updateTaskStep(conn.currentTaskId, toolId, { status: 'error', endTime: Date.now() })
         }
         return
       }
+
+      // ─── thinking / reasoning ─────────────────────────────────────────
+      if (stream === 'thinking' || stream === 'reasoning') {
+        this._resetWorkingTimer(conn)
+        const text = (data?.text ?? data?.thinking ?? data?.content ?? '') as string
+        if (text && conn.currentTaskId) {
+          // thinking 作为一个持续更新的步骤
+          const stepId = `thinking_${conn.currentTaskId}`
+          const existing = store.tasks.find(t => t.id === conn.currentTaskId)?.steps.find(s => s.id === stepId)
+          const snippet = text.length > 80 ? text.slice(-80) : text
+          if (!existing) {
+            store.addTaskStep(conn.currentTaskId, { id: stepId, toolName: 'thinking', label: '💭 ' + snippet, status: 'running', startTime: Date.now() })
+          } else {
+            store.updateTaskStep(conn.currentTaskId, stepId, { label: '💭 ' + snippet })
+          }
+          store.updateAgentStatus(agentId, 'working', { currentTask: '思考中…' })
+        }
+        return
+      }
+
+      // ─── assistant（文本流）──────────────────────────────────────────
       if (stream === 'assistant') {
-        const data = pl?.data as Record<string, unknown>
-        const text = (data?.text ?? '') as string
+        this._resetWorkingTimer(conn)
+        const text = (data?.text ?? data?.content ?? '') as string
         if (text) {
           if (!conn.streamingId) {
             const msgId = crypto.randomUUID()
             conn.streamingId = msgId
             conn.streamingContent = text
-            // 关联 taskId 到回复消息
+            // 把思考步骤标为完成
+            if (conn.currentTaskId) {
+              const stepId = `thinking_${conn.currentTaskId}`
+              store.updateTaskStep(conn.currentTaskId, stepId, { status: 'done', endTime: Date.now() })
+            }
             addMessage({ id: msgId, agentId, content: text, timestamp: Date.now(), type: 'text', streaming: true, replyToContent: conn.lastUserMessage || undefined, taskId: conn.currentTaskId ?? undefined })
           } else {
             conn.streamingContent = text
@@ -448,16 +513,24 @@ class AgentConnectionManager {
           }
           store.updateAgentStatus(agentId, 'working')
         }
+        return
+      }
+
+      // ─── 其他未知 stream，记为通用步骤方便调试 ───────────────────────
+      if (stream && stream !== 'lifecycle' && conn.currentTaskId) {
+        this._resetWorkingTimer(conn)
+        const stepId = `${stream}_${Date.now()}`
+        const label = stream.charAt(0).toUpperCase() + stream.slice(1)
+        store.addTaskStep(conn.currentTaskId, { id: stepId, toolName: stream, label, status: 'done', startTime: Date.now(), endTime: Date.now() })
       }
       return
     }
 
-    // tool 调用
+    // tool 调用（旧事件名兼容）
     if (event === 'session.tool' || event === 'agent.tool') {
       const toolName = (pl?.toolName ?? pl?.name ?? 'tool') as string
       const toolId = (pl?.toolUseId ?? crypto.randomUUID()) as string
       const label = getToolLabel(toolName)
-      // 更新当前任务的步骤
       if (conn.currentTaskId) {
         const step: TaskStep = { id: toolId, toolName, label, status: 'running', startTime: Date.now() }
         store.addTaskStep(conn.currentTaskId, step)
@@ -473,6 +546,24 @@ class AgentConnectionManager {
 
   private _clearWorkingTimer(conn: ConnState) {
     if (conn.workingTimer) { clearTimeout(conn.workingTimer); conn.workingTimer = null }
+  }
+
+  /** 重置 working timer（任何 agent 活动都延迟超时，只有真正沉默 60s 才超时） */
+  private _resetWorkingTimer(conn: ConnState) {
+    this._clearWorkingTimer(conn)
+    const store = useAgentStore.getState()
+    conn.workingTimer = setTimeout(() => {
+      store.finalizeAllStreaming()
+      store.updateAgentStatus(conn.agentId, 'online', { currentTask: undefined })
+      if (conn.currentTaskId) {
+        store.finalizeTaskSteps(conn.currentTaskId)
+        store.updateTask(conn.currentTaskId, { status: 'failed', endTime: Date.now() })
+        conn.currentTaskId = null
+      }
+      conn.streamingId = null
+      conn.streamingContent = ''
+      console.warn(`[OpenClaw:${conn.agentId}] working timeout, auto-reset to online`)
+    }, 300000)
   }
 
   private _sendChatMessage(conn: ConnState, content: string, sessionKey?: string, userMessageId?: string): boolean {
@@ -495,19 +586,8 @@ class AgentConnectionManager {
     }
     store.addTask(task)
 
-    // 30 秒无响应自动恢复 online
-    conn.workingTimer = setTimeout(() => {
-      store.finalizeAllStreaming()
-      store.updateAgentStatus(conn.agentId, 'online', { currentTask: undefined })
-      if (conn.currentTaskId) {
-        store.finalizeTaskSteps(conn.currentTaskId)
-        store.updateTask(conn.currentTaskId, { status: 'failed', endTime: Date.now() })
-        conn.currentTaskId = null
-      }
-      conn.streamingId = null
-      conn.streamingContent = ''
-      console.warn(`[OpenClaw:${conn.agentId}] working timeout, auto-reset to online`)
-    }, 30000)
+    // 60 秒无任何 agent 活动才超时（lifecycle/tool/assistant 事件会持续重置）
+    this._resetWorkingTimer(conn)
 
     this._sendFrame(conn, {
       type: 'req',
@@ -526,6 +606,148 @@ class AgentConnectionManager {
   private _sendFrame(conn: ConnState, frame: unknown) {
     if (conn.ws.readyState !== WebSocket.OPEN) return
     conn.ws.send(JSON.stringify(frame))
+  }
+
+  /**
+   * Dispatcher 或 Worker 回复结束后，检查是否含 @mention 并路由
+   * agentId: 刚完成回复的 agent
+   * content: 完整回复内容
+   */
+  private _handleDispatchRouting(agentId: string, content: string) {
+    const store = useAgentStore.getState()
+    const dStore = useDispatcherStore.getState()
+    const agents = store.agents
+    const dispatcher = agents.find(a => a.isDispatcher)
+
+    // ── 情况1：这是 Dispatcher 的回复，检查是否有 @mention ──
+    if (dispatcher && agentId === dispatcher.id) {
+      const depth = dStore.dispatchDepth
+      const mentions = extractMentions(content, agents, depth)
+
+      if (mentions.length > 0) {
+        const originalMsg = dStore.originalUserMessage || ''
+
+        // 注册所有 pendingWorkers
+        dStore.startDispatch(
+          mentions.map(m => ({ agentId: m.agent.id, agentName: m.agent.name, instruction: m.instruction })),
+          originalMsg,
+          dispatcher.id,
+          depth,
+        )
+
+        // 对每个 Worker：插入 dispatch 气泡 + 发消息
+        mentions.forEach(({ agent, instruction }) => {
+          // 插入调度气泡
+          store.addGroupMessage({
+            id: crypto.randomUUID(),
+            agentId: 'system',
+            content: `${dispatcher.name} 委派 → ${agent.name}：${instruction.slice(0, 80)}`,
+            timestamp: Date.now(),
+            type: 'dispatch',
+            dispatchMeta: {
+              fromAgentId: dispatcher.id,
+              toAgentId: agent.id,
+              instruction: instruction.slice(0, 80),
+              depth,
+            },
+          })
+
+          // 构建 Worker 消息并发送
+          const workerMsg = buildWorkerMessage(instruction, dispatcher, agents, originalMsg)
+          const conn = this.conns.get(agent.id)
+          if (conn) {
+            conn.lastUserMessage = instruction
+            conn.pendingPrivateAgentId = null
+            this._sendChatMessage(conn, workerMsg)
+          }
+
+          // 30s 超时
+          const timer = setTimeout(() => {
+            const allDone = useDispatcherStore.getState().completeWorker(
+              agent.id,
+              `（${agent.name} 未在 30 秒内响应，任务超时）`
+            )
+            store.addGroupMessage({
+              id: crypto.randomUUID(),
+              agentId: 'system',
+              content: `${agent.name} 响应超时`,
+              timestamp: Date.now(),
+              type: 'system',
+            })
+            if (allDone) this._triggerSummary()
+          }, 30000)
+
+          // 把 timer 存到 pendingWorker（直接操作 state 里的对象引用）
+          const workers = useDispatcherStore.getState().pendingWorkers
+          const pw = workers.find(w => w.agentId === agent.id)
+          if (pw) pw.timerHandle = timer
+        })
+        return
+      }
+    }
+
+    // ── 情况2：这是 Worker 的回复，检查是否是 pendingWorker ──
+    if (dStore.isDispatching()) {
+      const pw = dStore.pendingWorkers.find(w => w.agentId === agentId && w.reply === null)
+      if (pw) {
+        // 清除超时 timer
+        if (pw.timerHandle) clearTimeout(pw.timerHandle)
+
+        // 插入汇报气泡
+        const workerAgent = agents.find(a => a.id === agentId)
+        if (dispatcher && workerAgent) {
+          store.addGroupMessage({
+            id: crypto.randomUUID(),
+            agentId: 'system',
+            content: `${workerAgent.name} 汇报 → ${dispatcher.name}：任务已完成`,
+            timestamp: Date.now(),
+            type: 'report',
+            dispatchMeta: {
+              fromAgentId: agentId,
+              toAgentId: dispatcher.id,
+              instruction: pw.instruction.slice(0, 80),
+            },
+          })
+        }
+
+        // Worker 回复中是否还有 @mention（链式，depth+1）
+        const nextDepth = dStore.dispatchDepth + 1
+        const mentions = extractMentions(content, agents, nextDepth)
+        if (mentions.length > 0) {
+          useDispatcherStore.setState({ dispatchDepth: nextDepth })
+          this._handleDispatchRouting(agentId, content)
+        }
+
+        // 标记完成
+        const allDone = dStore.completeWorker(agentId, content)
+        if (allDone) this._triggerSummary()
+      }
+    }
+  }
+
+  /** 所有 Worker 完成后，构建汇总消息发给 Dispatcher */
+  private _triggerSummary() {
+    const dStore = useDispatcherStore.getState()
+    const store = useAgentStore.getState()
+    const agents = store.agents
+    const dispatcher = agents.find(a => a.isDispatcher)
+    if (!dispatcher) return
+
+    const workers = dStore.pendingWorkers.map(w => ({
+      agentName: w.agentName,
+      instruction: w.instruction,
+      reply: w.reply ?? '',
+    }))
+
+    const summaryMsg = buildSummaryMessage(workers)
+    const conn = this.conns.get(dispatcher.id)
+    if (conn) {
+      conn.lastUserMessage = '请综合所有 Worker 结果'
+      conn.pendingPrivateAgentId = null
+      this._sendChatMessage(conn, summaryMsg)
+    }
+
+    dStore.clearDispatch()
   }
 
   private _scheduleReconnect(conn: ConnState) {
