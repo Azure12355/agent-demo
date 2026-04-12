@@ -20,6 +20,7 @@ export interface Message {
   type: 'text' | 'system'
   targetAgentId?: string
   streaming?: boolean
+  replyToContent?: string   // 引用的用户消息（Telegram 风格）
 }
 
 export interface Task {

@@ -17,6 +17,8 @@ interface AgentStore {
   addGroupMessage: (msg: Message) => void
   addPrivateMessage: (agentId: string, msg: Message) => void
   updateStreamingMessage: (msgId: string, content: string, agentId?: string) => void
+  finalizeStreamingMessage: (msgId: string, agentId?: string) => void
+  finalizeAllStreaming: () => void
   addTask: (task: Task) => void
   updateTask: (id: string, updates: Partial<Task>) => void
   setActiveChat: (target: 'group' | string) => void
@@ -77,6 +79,41 @@ export const useAgentStore = create<AgentStore>()(
               m.id === msgId ? { ...m, content } : m
             ),
           }
+        }),
+
+      finalizeStreamingMessage: (msgId, agentId) =>
+        set((s) => {
+          if (agentId) {
+            return {
+              privateMessages: {
+                ...s.privateMessages,
+                [agentId]: (s.privateMessages[agentId] ?? []).map((m) =>
+                  m.id === msgId ? { ...m, streaming: false } : m
+                ),
+              },
+            }
+          }
+          return {
+            groupMessages: s.groupMessages.map((m) =>
+              m.id === msgId ? { ...m, streaming: false } : m
+            ),
+          }
+        }),
+
+      // 将所有 streaming:true 的消息全部置为 false（兜底）
+      finalizeAllStreaming: () =>
+        set((s) => {
+          const groupMessages = s.groupMessages.some(m => m.streaming)
+            ? s.groupMessages.map(m => m.streaming ? { ...m, streaming: false } : m)
+            : s.groupMessages
+          const privateMessages = Object.keys(s.privateMessages).some(k =>
+            s.privateMessages[k].some(m => m.streaming)
+          ) ? Object.fromEntries(
+            Object.entries(s.privateMessages).map(([k, msgs]) => [
+              k, msgs.map(m => m.streaming ? { ...m, streaming: false } : m)
+            ])
+          ) : s.privateMessages
+          return { groupMessages, privateMessages }
         }),
 
       addTask: (task) => set((s) => ({ tasks: [...s.tasks, task] })),

@@ -94,6 +94,8 @@ interface ConnState {
   sessionKey: string   // agent:<agentId>:<clientId>
   streamingId: string | null
   streamingContent: string
+  lastUserMessage: string  // 最后一条用户发送的消息（用于引用）
+  pendingPrivateAgentId: string | null  // 若非空则回复存入私聊
 }
 
 class AgentConnectionManager {
@@ -127,14 +129,21 @@ class AgentConnectionManager {
   }
 
   /** 向 main agent 发消息（群聊/工作室） */
-  sendToAgent(_agentId: string, content: string): boolean {
-    return this._sendChatMessage(content)
+  sendToAgent(agentId: string, content: string): boolean {
+    if (this.conn) {
+      this.conn.lastUserMessage = content
+      this.conn.pendingPrivateAgentId = agentId
+    }
+    return this._sendChatMessage(content, `agent:main:private-${agentId}`)
   }
 
   broadcast(content: string, targetAgentId?: string) {
+    if (this.conn) {
+      this.conn.lastUserMessage = content
+      this.conn.pendingPrivateAgentId = null
+    }
     const { agents } = useAgentStore.getState()
     if (targetAgentId) {
-      // 只有一个真实 agent，直接发
       this._sendChatMessage(content)
     } else {
       const active = agents.filter(a => a.status === 'online' || a.status === 'working')
@@ -188,6 +197,8 @@ class AgentConnectionManager {
       sessionKey,
       streamingId: null,
       streamingContent: '',
+      lastUserMessage: '',
+      pendingPrivateAgentId: null,
     }
 
     ws.onopen = () => {
@@ -308,6 +319,30 @@ class AgentConnectionManager {
     const store = useAgentStore.getState()
     const conn = this.conn!
 
+    // 根据是否为私聊决定消息存储位置
+    const privateAgentId = conn.pendingPrivateAgentId
+    const addMessage = (msg: Parameters<typeof store.addGroupMessage>[0]) => {
+      if (privateAgentId) {
+        store.addPrivateMessage(privateAgentId, msg)
+      } else {
+        store.addGroupMessage(msg)
+      }
+    }
+    const updateStreaming = (msgId: string, text: string) => {
+      if (privateAgentId) {
+        store.updateStreamingMessage(msgId, text, privateAgentId)
+      } else {
+        store.updateStreamingMessage(msgId, text)
+      }
+    }
+    const finalizeStreaming = (msgId: string) => {
+      if (privateAgentId) {
+        store.finalizeStreamingMessage(msgId, privateAgentId)
+      } else {
+        store.finalizeStreamingMessage(msgId)
+      }
+    }
+
     // ── chat 事件（官方 WebSocket 推送）──
     // state='delta': 累积流式文本（pl.message 为当前全文）
     // state='final'/'aborted'/'error': 结束
@@ -321,13 +356,14 @@ class AgentConnectionManager {
             const msgId = crypto.randomUUID()
             conn.streamingId = msgId
             conn.streamingContent = text
-            store.addGroupMessage({
+            addMessage({
               id: msgId, agentId, content: text,
               timestamp: Date.now(), type: 'text', streaming: true,
+              replyToContent: conn.lastUserMessage || undefined,
             })
           } else {
             conn.streamingContent = text
-            store.updateStreamingMessage(conn.streamingId, text)
+            updateStreaming(conn.streamingId, text)
           }
           store.updateAgentStatus(agentId, 'working')
         }
@@ -335,9 +371,11 @@ class AgentConnectionManager {
       }
       if (state === 'final' || state === 'aborted' || state === 'error') {
         if (conn.streamingId) {
+          finalizeStreaming(conn.streamingId)
           conn.streamingId = null
           conn.streamingContent = ''
         }
+        store.finalizeAllStreaming()
         store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
         return
       }
@@ -351,11 +389,13 @@ class AgentConnectionManager {
 
       // lifecycle end → 结束流式
       if (stream === 'lifecycle' && phase === 'end') {
-        if (conn.streamingId && conn.streamingContent) {
-          store.updateStreamingMessage(conn.streamingId, conn.streamingContent)
+        if (conn.streamingId) {
+          updateStreaming(conn.streamingId, conn.streamingContent)
+          finalizeStreaming(conn.streamingId)
           conn.streamingId = null
           conn.streamingContent = ''
         }
+        store.finalizeAllStreaming()
         store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
         return
       }
@@ -369,13 +409,14 @@ class AgentConnectionManager {
             const msgId = crypto.randomUUID()
             conn.streamingId = msgId
             conn.streamingContent = text
-            store.addGroupMessage({
+            addMessage({
               id: msgId, agentId, content: text,
               timestamp: Date.now(), type: 'text', streaming: true,
+              replyToContent: conn.lastUserMessage || undefined,
             })
           } else {
             conn.streamingContent = text
-            store.updateStreamingMessage(conn.streamingId, text)
+            updateStreaming(conn.streamingId, text)
           }
           store.updateAgentStatus(agentId, 'working')
         }
@@ -402,7 +443,7 @@ class AgentConnectionManager {
     }
   }
 
-  private _sendChatMessage(content: string): boolean {
+  private _sendChatMessage(content: string, sessionKey?: string): boolean {
     if (!this.conn || this.conn.ws.readyState !== WebSocket.OPEN) return false
     const { agents } = useAgentStore.getState()
     const agentId = agents[0]?.id ?? this.localAgentId
@@ -414,7 +455,7 @@ class AgentConnectionManager {
       method: 'chat.send',
       params: {
         message: content,
-        sessionKey: this.conn.sessionKey,
+        sessionKey: sessionKey ?? this.conn.sessionKey,
         idempotencyKey: crypto.randomUUID(),
         deliver: false,
       },

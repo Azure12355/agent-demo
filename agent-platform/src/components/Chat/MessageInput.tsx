@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { useAgentStore } from '../../store/agentStore'
 import { agentManager } from '../../lib/AgentConnectionManager'
 import type { Message } from '../../types'
@@ -6,15 +6,18 @@ import { ChevronDown } from 'lucide-react'
 
 export default function MessageInput({ mode, forceCompact }: { mode: 'group' | string; forceCompact?: boolean }) {
   const [text, setText] = useState('')
-  const [atSuggest, setAtSuggest] = useState<string[]>([])
+  const [atSuggest, setAtSuggest] = useState<{ id: string; name: string }[]>([])
+  const [atIndex, setAtIndex] = useState(0)
   const [autoCompact, setAutoCompact] = useState(false)
+  const [isComposing, setIsComposing] = useState(false)  // 中文输入法组合状态
   const compact = forceCompact ?? autoCompact
   const toolbarRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const agents = useAgentStore((s) => s.agents)
   const { addGroupMessage, addPrivateMessage } = useAgentStore()
 
   useEffect(() => {
-    if (forceCompact !== undefined) return  // skip observer when forced
+    if (forceCompact !== undefined) return
     const el = toolbarRef.current
     if (!el) return
     const ro = new ResizeObserver(() => {
@@ -24,18 +27,25 @@ export default function MessageInput({ mode, forceCompact }: { mode: 'group' | s
     return () => ro.disconnect()
   }, [forceCompact])
 
+  // 重置 @ 建议索引
+  useEffect(() => { setAtIndex(0) }, [atSuggest])
+
   const handleChange = (v: string) => {
     setText(v)
     const match = v.match(/@(\w*)$/)
     if (match) {
       const q = match[1].toLowerCase()
-      setAtSuggest(agents.filter((a) => a.name.toLowerCase().includes(q)).map((a) => a.name))
+      setAtSuggest(
+        agents
+          .filter((a) => a.name.toLowerCase().includes(q))
+          .map((a) => ({ id: a.id, name: a.name }))
+      )
     } else {
       setAtSuggest([])
     }
   }
 
-  const handleSend = () => {
+  const handleSend = useCallback(() => {
     const content = text.trim()
     if (!content) return
     const userMsg: Message = { id: crypto.randomUUID(), agentId: 'user', content, timestamp: Date.now(), type: 'text' }
@@ -50,45 +60,126 @@ export default function MessageInput({ mode, forceCompact }: { mode: 'group' | s
     }
     setText('')
     setAtSuggest([])
-  }
+    // 重置 textarea 高度
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto'
+    }
+  }, [text, mode, agents, addGroupMessage, addPrivateMessage])
 
   const insertAt = (name: string) => {
     setText((t) => t.replace(/@\w*$/, `@${name} `))
     setAtSuggest([])
+    textareaRef.current?.focus()
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // 中文输入法组合中，不处理任何按键
+    if (isComposing) return
+
+    // @ 建议导航
+    if (atSuggest.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setAtIndex((i) => (i + 1) % atSuggest.length)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setAtIndex((i) => (i - 1 + atSuggest.length) % atSuggest.length)
+        return
+      }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        insertAt(atSuggest[atIndex].name)
+        return
+      }
+      if (e.key === 'Escape') {
+        setAtSuggest([])
+        return
+      }
+    }
+
+    // Enter 发送（Shift+Enter 换行）
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      handleSend()
+    }
+  }
+
+  const STATUS_COLOR: Record<string, string> = {
+    online: '#2FBF71', working: '#FF5A2D', connecting: '#FFB020', offline: '#CCC', error: '#E23D2D',
   }
 
   return (
     <div style={{ padding: '0 24px 20px', position: 'relative' }}>
-      {/* @ suggest */}
+      {/* @ 建议面板 */}
       {atSuggest.length > 0 && (
         <div style={{
-          position: 'absolute', bottom: '100%', left: '24px', marginBottom: '4px',
-          backgroundColor: '#FFFFFF', border: '1px solid #EBEBEB', borderRadius: '10px',
-          overflow: 'hidden', boxShadow: '0 4px 16px rgba(0,0,0,0.08)', minWidth: '160px',
+          position: 'absolute', bottom: '100%', left: '24px', marginBottom: '6px',
+          backgroundColor: '#FFFFFF', border: '1px solid #E8E8E8', borderRadius: '12px',
+          overflow: 'hidden', boxShadow: '0 8px 24px rgba(0,0,0,0.10)', minWidth: '200px',
+          zIndex: 100,
         }}>
-          {atSuggest.map((name) => (
-            <button
-              key={name}
-              onClick={() => insertAt(name)}
-              style={{
-                display: 'block', width: '100%', textAlign: 'left', padding: '8px 14px',
-                fontSize: '13px', color: '#333', border: 'none', backgroundColor: 'transparent', cursor: 'pointer',
-              }}
-              onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = '#F5F5F5' }}
-              onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent' }}
-            >
-              @{name}
-            </button>
-          ))}
+          <div style={{ padding: '6px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            {atSuggest.map((a, i) => {
+              const agent = agents.find((ag) => ag.id === a.id)
+              const isActive = i === atIndex
+              return (
+                <button
+                  key={a.id}
+                  onMouseDown={(e) => { e.preventDefault(); insertAt(a.name) }}
+                  onMouseEnter={() => setAtIndex(i)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '10px',
+                    width: '100%', textAlign: 'left', padding: '8px 10px',
+                    borderRadius: '8px', border: 'none', cursor: 'pointer',
+                    backgroundColor: isActive ? '#FFF3EF' : 'transparent',
+                    transition: 'background-color 0.1s',
+                  }}
+                >
+                  <div style={{ position: 'relative', flexShrink: 0 }}>
+                    <img
+                      src={`https://api.dicebear.com/7.x/pixel-art/svg?seed=${agent?.avatarSeed ?? a.name}`}
+                      style={{ width: '28px', height: '28px', borderRadius: '50%', imageRendering: 'pixelated', display: 'block' }}
+                      alt={a.name}
+                    />
+                    <span style={{
+                      position: 'absolute', bottom: 0, right: 0,
+                      width: '8px', height: '8px', borderRadius: '50%',
+                      backgroundColor: STATUS_COLOR[agent?.status ?? 'offline'],
+                      border: '1.5px solid #FFF3EF',
+                    }} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: isActive ? '#FF5A2D' : '#1A1A1A' }}>
+                      @{a.name}
+                    </div>
+                    <div style={{ fontSize: '11px', color: '#AAAAAA', marginTop: '1px' }}>
+                      {agent?.status === 'online' ? '在线空闲' : agent?.status === 'working' ? '工作中' : agent?.status === 'connecting' ? '连接中' : '离线'}
+                    </div>
+                  </div>
+                  {isActive && (
+                    <span style={{ marginLeft: 'auto', fontSize: '11px', color: '#CCCCCC' }}>↵ 确认</span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+          <div style={{ borderTop: '1px solid #F5F5F5', padding: '6px 12px', fontSize: '11px', color: '#CCCCCC', display: 'flex', gap: '12px' }}>
+            <span>↑↓ 导航</span>
+            <span>↵ / 空格 确认</span>
+            <span>Esc 关闭</span>
+          </div>
         </div>
       )}
 
-      {/* Input box */}
+      {/* 输入框 */}
       <div style={{
         backgroundColor: '#FFFFFF', border: '1px solid #E8E8E8', borderRadius: '14px',
         boxShadow: '0 1px 6px rgba(0,0,0,0.04)',
       }}>
         <textarea
+          ref={textareaRef}
           style={{
             width: '100%', border: 'none', outline: 'none', resize: 'none',
             padding: '14px 16px 8px', fontSize: '14px', color: '#1A1A1A',
@@ -99,17 +190,17 @@ export default function MessageInput({ mode, forceCompact }: { mode: 'group' | s
           placeholder="可以描述任务或提问任何问题"
           value={text}
           rows={1}
+          onCompositionStart={() => setIsComposing(true)}
+          onCompositionEnd={() => setIsComposing(false)}
           onChange={(e) => {
             handleChange(e.target.value)
             e.target.style.height = 'auto'
             e.target.style.height = Math.min(e.target.scrollHeight, 160) + 'px'
           }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() }
-          }}
+          onKeyDown={handleKeyDown}
         />
 
-        {/* Bottom toolbar */}
+        {/* 底部工具栏 */}
         <div ref={toolbarRef} style={{ display: 'flex', alignItems: 'center', padding: '6px 12px 10px', gap: '4px' }}>
           {[
             { icon: '⊙', label: '默认大模型' },
