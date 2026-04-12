@@ -675,7 +675,7 @@ class AgentConnectionManager {
               type: 'system',
             })
             if (allDone) this._triggerSummary()
-          }, 30000)
+          }, 300000)
 
           // 把 timer 存到 pendingWorker（直接操作 state 里的对象引用）
           const workers = useDispatcherStore.getState().pendingWorkers

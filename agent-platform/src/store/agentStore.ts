@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { Agent, Message, Task, TaskStep } from '../types'
+import { pickThemeColor } from '../lib/agentColors'
 
 interface AgentStore {
   agents: Agent[]
@@ -38,7 +39,13 @@ export const useAgentStore = create<AgentStore>()(
       dispatcherId: null,
 
       addAgent: (agent) =>
-        set((s) => ({ agents: [...s.agents, { ...agent, status: 'offline' }] })),
+        set((s) => ({
+          agents: [...s.agents, {
+            ...agent,
+            status: 'offline',
+            themeColor: agent.themeColor ?? pickThemeColor(s.agents.length),
+          }],
+        })),
 
       removeAgent: (id) =>
         set((s) => ({ agents: s.agents.filter((a) => a.id !== id) })),
@@ -160,6 +167,14 @@ export const useAgentStore = create<AgentStore>()(
         agents: s.agents.map((a) => ({ ...a, status: 'offline' as const })),
         dispatcherId: s.dispatcherId,
       }),
+      onRehydrateStorage: () => (state) => {
+        // 补全旧数据中缺少 themeColor 的 agent
+        if (state) {
+          state.agents = state.agents.map((a, i) =>
+            a.themeColor ? a : { ...a, themeColor: pickThemeColor(i) }
+          )
+        }
+      },
     }
   )
 )
