@@ -198,11 +198,12 @@ class AgentConnectionManager {
 
   /** 私聊 */
   sendToAgent(agentId: string, content: string, messageId?: string): boolean {
-    const c = this.conns.get(agentId) ?? this._firstConn()
+    const c = this.conns.get(agentId)
     if (!c) return false
     c.lastUserMessage = content
+    // 每个 OpenClaw 实例都是独立 gateway，私聊直接用该实例自己的默认 session
     c.pendingPrivateAgentId = agentId
-    return this._sendChatMessage(c, content, `agent:main:private-${agentId}`, messageId)
+    return this._sendChatMessage(c, content, 'agent:main:web-platform', messageId)
   }
 
   // ─── 内部实现 ──────────────────────────────────────────────────────────
