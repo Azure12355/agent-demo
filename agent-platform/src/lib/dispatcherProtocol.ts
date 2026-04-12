@@ -48,9 +48,11 @@ ${roster}
 协作规范：
 1. 分析用户任务，判断是否需要其他 Agent 协助
 2. 如需委派，回复格式严格使用：@Agent名称 [具体指令内容]
-3. 可同时委派多个：@小灵 [指令A]  @Claw-03 [指令B]
-4. 收到所有 Worker 汇报后，综合结果给用户最终回复
-5. 无需委派时，直接回复用户即可
+3. 支持串行委派（按顺序执行）：@小灵 [指令A]  @小蓝 [指令B]
+   系统会自动先执行小灵的任务，完成后把结果传给小蓝，最后汇总
+4. 如果任务之间有依赖（后者需要前者结果），请按顺序列出 @mention
+5. 收到所有 Worker 汇报后，综合结果给用户最终回复
+6. 无需委派时，直接回复用户即可
 
 群聊最近记录：
 ${history}
@@ -59,18 +61,25 @@ ${history}
 ${userContent}`
 }
 
-/** 构建发给 Worker 的任务消息 */
+/** 构建发给 Worker 的任务消息（支持注入前序结果） */
 export function buildWorkerMessage(
   instruction: string,
   dispatcher: Agent,
   allAgents: Agent[],
   originalUserMessage: string,
+  previousResults?: { agentName: string; reply: string }[],
 ): string {
   const roster = formatAgentRoster(allAgents, dispatcher.id)
 
+  let prevContext = ''
+  if (previousResults && previousResults.length > 0) {
+    prevContext = '\n\n前序 Agent 已完成的结果（请基于此继续完成你的任务）：\n' +
+      previousResults.map(r => `--- 来自「${r.agentName}」---\n${r.reply}`).join('\n\n')
+  }
+
   return `[来自调度 Agent「${dispatcher.name}」的任务]
 原始用户需求：${originalUserMessage}
-你的子任务：${instruction}
+你的子任务：${instruction}${prevContext}
 
 其他协作 Agent（如需 @mention 对齐信息）：
 ${roster}

@@ -9,10 +9,16 @@ export interface PendingWorker {
 }
 
 interface DispatcherStore {
-  pendingWorkers: PendingWorker[]
-  dispatchDepth: number          // 当前调度链深度，防循环
-  originalUserMessage: string    // 本轮用户原始消息（用于注入 Worker 上下文）
-  dispatcherAgentId: string | null // 本轮调度的 Dispatcher agentId
+  // 串行链：按顺序执行，当前只激活一个 worker
+  workerChain: PendingWorker[]
+  currentChainIndex: number         // 当前正在执行的 worker 索引
+  completedResults: { agentId: string; agentName: string; instruction: string; reply: string }[]
+
+  // 兼容旧接口（parallel 模式已废弃，内部统一走 chain）
+  pendingWorkers: PendingWorker[]   // 指向 workerChain 的视图
+  dispatchDepth: number
+  originalUserMessage: string
+  dispatcherAgentId: string | null
 
   startDispatch: (
     workers: Omit<PendingWorker, 'reply' | 'timerHandle'>[],
@@ -20,13 +26,25 @@ interface DispatcherStore {
     dispatcherAgentId: string,
     depth?: number
   ) => void
-  completeWorker: (agentId: string, reply: string) => boolean // 返回：是否全部完成
+
+  /** 当前激活（正在执行）的 worker，没有则返回 null */
+  activeWorker: () => PendingWorker | null
+
+  /** 标记当前 worker 完成，返回 {nextWorker, allDone} */
+  completeCurrentWorker: (reply: string) => { nextWorker: PendingWorker | null; allDone: boolean }
+
+  /** 兼容旧接口 */
+  completeWorker: (agentId: string, reply: string) => boolean
+
   clearDispatch: () => void
   isDispatching: () => boolean
   getPendingWorkers: () => PendingWorker[]
 }
 
 export const useDispatcherStore = create<DispatcherStore>((set, get) => ({
+  workerChain: [],
+  currentChainIndex: 0,
+  completedResults: [],
   pendingWorkers: [],
   dispatchDepth: 0,
   originalUserMessage: '',
@@ -34,33 +52,76 @@ export const useDispatcherStore = create<DispatcherStore>((set, get) => ({
 
   startDispatch: (workers, userMessage, dispatcherAgentId, depth = 0) => {
     // 清理上一轮残留 timer
-    get().pendingWorkers.forEach(w => { if (w.timerHandle) clearTimeout(w.timerHandle) })
+    get().workerChain.forEach(w => { if (w.timerHandle) clearTimeout(w.timerHandle) })
+    const chain = workers.map(w => ({ ...w, reply: null, timerHandle: null }))
     set({
-      pendingWorkers: workers.map(w => ({ ...w, reply: null, timerHandle: null })),
+      workerChain: chain,
+      currentChainIndex: 0,
+      completedResults: [],
+      pendingWorkers: chain,
       originalUserMessage: userMessage,
       dispatcherAgentId,
       dispatchDepth: depth,
     })
   },
 
-  completeWorker: (agentId, reply) => {
-    const workers = get().pendingWorkers.map(w =>
-      w.agentId === agentId ? { ...w, reply, timerHandle: null } : w
+  activeWorker: () => {
+    const { workerChain, currentChainIndex } = get()
+    return workerChain[currentChainIndex] ?? null
+  },
+
+  completeCurrentWorker: (reply: string) => {
+    const { workerChain, currentChainIndex, completedResults } = get()
+    const current = workerChain[currentChainIndex]
+    if (!current) return { nextWorker: null, allDone: true }
+
+    // 标记当前 worker 完成
+    const updatedChain = workerChain.map((w, i) =>
+      i === currentChainIndex ? { ...w, reply, timerHandle: null } : w
     )
-    set({ pendingWorkers: workers })
-    // 全部完成 = 没有 reply 为 null 的
-    return workers.length > 0 && workers.every(w => w.reply !== null)
+    const updatedResults = [
+      ...completedResults,
+      { agentId: current.agentId, agentName: current.agentName, instruction: current.instruction, reply },
+    ]
+    const nextIndex = currentChainIndex + 1
+    const nextWorker = updatedChain[nextIndex] ?? null
+
+    set({
+      workerChain: updatedChain,
+      currentChainIndex: nextIndex,
+      completedResults: updatedResults,
+      pendingWorkers: updatedChain,
+    })
+
+    return { nextWorker, allDone: nextWorker === null }
+  },
+
+  // 兼容旧接口：找到当前 worker（按 agentId）并完成
+  completeWorker: (agentId: string, reply: string) => {
+    const { workerChain, currentChainIndex } = get()
+    const current = workerChain[currentChainIndex]
+    if (current?.agentId !== agentId) return false
+    const { allDone } = get().completeCurrentWorker(reply)
+    return allDone
   },
 
   clearDispatch: () => {
-    get().pendingWorkers.forEach(w => { if (w.timerHandle) clearTimeout(w.timerHandle) })
-    set({ pendingWorkers: [], originalUserMessage: '', dispatcherAgentId: null, dispatchDepth: 0 })
+    get().workerChain.forEach(w => { if (w.timerHandle) clearTimeout(w.timerHandle) })
+    set({
+      workerChain: [],
+      currentChainIndex: 0,
+      completedResults: [],
+      pendingWorkers: [],
+      originalUserMessage: '',
+      dispatcherAgentId: null,
+      dispatchDepth: 0,
+    })
   },
 
   isDispatching: () => {
-    const ws = get().pendingWorkers
-    return ws.length > 0 && ws.some(w => w.reply === null)
+    const { workerChain } = get()
+    return workerChain.length > 0 && workerChain.some(w => w.reply === null)
   },
 
-  getPendingWorkers: () => get().pendingWorkers,
+  getPendingWorkers: () => get().workerChain,
 }))
