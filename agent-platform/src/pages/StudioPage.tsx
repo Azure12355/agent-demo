@@ -249,167 +249,148 @@ function LobsterAgent({ x, y, name, status, isDispatcher, currentTask, seed }: {
   x: number; y: number; name: string; status: string; isDispatcher: boolean; currentTask?: string; seed?: string
 }) {
   const STATUS_COLOR: Record<string, string> = {
-    online: '#22C55E', working: '#F97316', connecting: '#EAB308', offline: '#6B7280', error: '#EF4444',
+    online: '#16A34A', working: '#EA580C', connecting: '#CA8A04', offline: '#4B5563', error: '#DC2626',
   }
   const STATUS_BG: Record<string, string> = {
-    online: 'rgba(34,197,94,0.15)', working: 'rgba(249,115,22,0.18)', connecting: 'rgba(234,179,8,0.15)',
-    offline: 'rgba(107,114,128,0.12)', error: 'rgba(239,68,68,0.15)',
+    online: '#DCFCE7', working: '#FFEDD5', connecting: '#FEF9C3', offline: '#F3F4F6', error: '#FEE2E2',
   }
   const STATUS_ZH: Record<string, string> = {
     online: '空闲', working: '工作中', connecting: '连接中', offline: '离线', error: '错误',
   }
 
-  const dotColor = STATUS_COLOR[status] ?? '#6B7280'
+  const dotColor = STATUS_COLOR[status] ?? '#4B5563'
+  const dotBg = STATUS_BG[status] ?? '#F3F4F6'
   const isWorking = status === 'working'
   const isOffline = status === 'offline'
-
-  // 截断任务文本，适配气泡宽度
-  const taskText = currentTask ? (currentTask.length > 16 ? currentTask.slice(0, 16) + '…' : currentTask) : ''
+  const taskText = currentTask
+    ? (currentTask.length > 14 ? currentTask.slice(0, 14) + '…' : currentTask)
+    : '处理中…'
 
   return (
     <div style={{
       position: 'absolute',
-      left: x * PX - 20,
-      top: y * PX - 60,
+      left: x * PX - 22,
+      top: y * PX - 72,
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',
       gap: 0,
       zIndex: 20,
       transition: 'left 1.5s cubic-bezier(0.4,0,0.2,1), top 1.5s cubic-bezier(0.4,0,0.2,1)',
-      filter: isOffline ? 'grayscale(1) opacity(0.35)' : 'none',
+      filter: isOffline ? 'grayscale(1) opacity(0.4)' : 'none',
     }}>
 
-      {/* ── 任务气泡（working 时显示） ── */}
+      {/* ── 任务气泡 ── */}
       <div style={{
         position: 'relative',
-        maxWidth: '90px',
-        marginBottom: '3px',
-        opacity: isWorking && taskText ? 1 : 0,
-        transform: isWorking && taskText ? 'translateY(0) scale(1)' : 'translateY(4px) scale(0.92)',
-        transition: 'opacity 0.25s ease, transform 0.25s ease',
+        marginBottom: '5px',
+        opacity: isWorking ? 1 : 0,
+        transform: isWorking ? 'translateY(0) scale(1)' : 'translateY(6px) scale(0.88)',
+        transition: 'opacity 0.2s ease, transform 0.2s ease',
         pointerEvents: 'none',
       }}>
         <div style={{
           backgroundColor: '#FFFFFF',
-          border: '1.5px solid rgba(0,0,0,0.10)',
-          borderRadius: '8px',
-          padding: '4px 7px',
-          boxShadow: '0 2px 8px rgba(0,0,0,0.14), 0 0 0 1px rgba(249,115,22,0.15)',
+          border: '2px solid #1A1A1A',
+          borderRadius: '6px',
+          padding: '4px 8px',
+          boxShadow: '2px 2px 0px #1A1A1A',
           fontFamily: '"Press Start 2P", monospace',
-          fontSize: '5px',
+          fontSize: '6px',
           color: '#1A1A1A',
-          lineHeight: '1.7',
+          lineHeight: '1.6',
           whiteSpace: 'nowrap',
-          letterSpacing: '0.2px',
-          animation: isWorking ? 'bubblePop 0.3s ease' : 'none',
+          letterSpacing: '0.3px',
+          animation: isWorking ? 'bubblePop 0.25s ease' : 'none',
         }}>
-          {taskText || '处理中…'}
+          {taskText}
         </div>
-        {/* 气泡尾巴（三角形朝下，指向角色） */}
+        {/* 气泡尾巴 - 描边层 */}
+        <div style={{
+          position: 'absolute',
+          bottom: '-8px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: 0, height: 0,
+          borderLeft: '5px solid transparent',
+          borderRight: '5px solid transparent',
+          borderTop: '7px solid #1A1A1A',
+        }} />
+        {/* 气泡尾巴 - 白色填充层 */}
         <div style={{
           position: 'absolute',
           bottom: '-5px',
           left: '50%',
           transform: 'translateX(-50%)',
-          width: 0,
-          height: 0,
+          width: 0, height: 0,
           borderLeft: '4px solid transparent',
           borderRight: '4px solid transparent',
           borderTop: '5px solid #FFFFFF',
-          filter: 'drop-shadow(0 1px 1px rgba(0,0,0,0.08))',
-        }} />
-        {/* 气泡尾巴描边 */}
-        <div style={{
-          position: 'absolute',
-          bottom: '-7px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          width: 0,
-          height: 0,
-          borderLeft: '5px solid transparent',
-          borderRight: '5px solid transparent',
-          borderTop: '6px solid rgba(0,0,0,0.10)',
-          zIndex: -1,
         }} />
       </div>
 
-      {/* ── 名字 + 状态标签 ── */}
+      {/* ── 名字标签 ── */}
       <div style={{
         display: 'flex',
-        flexDirection: 'column',
         alignItems: 'center',
-        gap: '2px',
+        gap: '3px',
+        backgroundColor: isDispatcher ? '#92400E' : '#1C1C1C',
+        border: `2px solid ${isDispatcher ? '#F59E0B' : '#444444'}`,
+        borderRadius: '4px',
+        padding: '3px 6px',
         marginBottom: '3px',
+        boxShadow: '1px 1px 0px rgba(0,0,0,0.6)',
       }}>
-        {/* 名字行（调度员加皇冠+高亮底色） */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '2px',
-          backgroundColor: isDispatcher ? 'rgba(234,179,8,0.22)' : 'rgba(0,0,0,0.62)',
-          border: isDispatcher ? '1px solid rgba(234,179,8,0.5)' : '1px solid rgba(255,255,255,0.08)',
-          borderRadius: '3px',
-          padding: '2px 5px',
+        {isDispatcher && <span style={{ fontSize: '8px', lineHeight: 1 }}>👑</span>}
+        <span style={{
+          fontFamily: '"Press Start 2P", monospace',
+          fontSize: '6px',
+          color: isDispatcher ? '#FCD34D' : '#FFFFFF',
+          letterSpacing: '0.5px',
+          whiteSpace: 'nowrap',
         }}>
-          {isDispatcher && (
-            <span style={{ fontSize: '7px', lineHeight: 1 }}>👑</span>
-          )}
-          <span style={{
-            fontFamily: '"Press Start 2P", monospace',
-            fontSize: '5.5px',
-            color: isDispatcher ? '#FDE68A' : '#FFFFFF',
-            letterSpacing: '0.3px',
-            whiteSpace: 'nowrap',
-            maxWidth: '56px',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}>
-            {name.slice(0, 8)}
-          </span>
-        </div>
+          {name.slice(0, 6)}
+        </span>
+      </div>
 
-        {/* 状态徽章 */}
+      {/* ── 状态徽章 ── */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: '3px',
+        backgroundColor: dotBg,
+        border: `2px solid ${dotColor}`,
+        borderRadius: '20px',
+        padding: '2px 6px',
+        marginBottom: '4px',
+        boxShadow: '1px 1px 0px rgba(0,0,0,0.25)',
+      }}>
         <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '2px',
-          backgroundColor: STATUS_BG[status] ?? 'rgba(107,114,128,0.12)',
-          border: `1px solid ${dotColor}40`,
-          borderRadius: '20px',
-          padding: '1px 5px',
+          width: 5, height: 5,
+          borderRadius: '50%',
+          backgroundColor: dotColor,
+          flexShrink: 0,
+          boxShadow: isWorking ? `0 0 6px ${dotColor}` : 'none',
+          animation: isWorking ? 'dotPulse 1s ease-in-out infinite' : 'none',
+        }} />
+        <span style={{
+          fontFamily: '"Press Start 2P", monospace',
+          fontSize: '5px',
+          color: dotColor,
+          letterSpacing: '0.3px',
+          whiteSpace: 'nowrap',
+          fontWeight: 'bold',
         }}>
-          {/* 状态圆点 */}
-          <div style={{
-            width: 4, height: 4,
-            borderRadius: '50%',
-            backgroundColor: dotColor,
-            flexShrink: 0,
-            boxShadow: isWorking ? `0 0 5px ${dotColor}` : `0 0 3px ${dotColor}80`,
-            animation: isWorking ? 'dotPulse 1s ease-in-out infinite' : 'none',
-          }} />
-          <span style={{
-            fontFamily: '"Press Start 2P", monospace',
-            fontSize: '4.5px',
-            color: dotColor,
-            letterSpacing: '0.2px',
-            whiteSpace: 'nowrap',
-          }}>
-            {STATUS_ZH[status] ?? status}
-          </span>
-        </div>
+          {STATUS_ZH[status] ?? status}
+        </span>
       </div>
 
       {/* ── 像素头像 ── */}
-      <div style={{
-        position: 'relative',
-        width: 32, height: 32,
-      }}>
-        {/* working 时的光晕环 */}
+      <div style={{ position: 'relative', width: 32, height: 32 }}>
         {isWorking && (
           <div style={{
             position: 'absolute',
-            inset: '-3px',
+            inset: '-4px',
             borderRadius: '50%',
             border: `2px solid ${dotColor}`,
             animation: 'ringPulse 1.2s ease-in-out infinite',
@@ -421,7 +402,7 @@ function LobsterAgent({ x, y, name, status, isDispatcher, currentTask, seed }: {
           style={{
             width: 32, height: 32,
             imageRendering: 'pixelated',
-            borderRadius: '4px',
+            borderRadius: '3px',
             animation: isWorking ? 'agentBob 0.55s steps(2) infinite' : 'none',
           }}
           alt={name}
