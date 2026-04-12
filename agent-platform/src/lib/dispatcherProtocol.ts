@@ -45,14 +45,29 @@ export function buildDispatcherMessage(
 平台中的其他 Agent：
 ${roster}
 
-协作规范：
+协作规范（重要）：
 1. 分析用户任务，判断是否需要其他 Agent 协助
-2. 如需委派，回复格式严格使用：@Agent名称 [具体指令内容]
-3. 支持串行委派（按顺序执行）：@小灵 [指令A]  @小蓝 [指令B]
-   系统会自动先执行小灵的任务，完成后把结果传给小蓝，最后汇总
-4. 如果任务之间有依赖（后者需要前者结果），请按顺序列出 @mention
-5. 收到所有 Worker 汇报后，综合结果给用户最终回复
-6. 无需委派时，直接回复用户即可
+2. 如需委派，使用以下格式：
+
+   ■ 串行执行（后者依赖前者结果，按顺序执行）：
+     @小灵 [具体指令A] >> @小蓝 [具体指令B]
+     系统会先执行小灵的任务，完成后将结果传给小蓝，小蓝基于此继续工作
+
+   ■ 并行执行（任务相互独立，同时执行，效率更高）：
+     @小灵 [具体指令A] && @小蓝 [具体指令B]
+     系统会同时启动两个任务，全部完成后汇总结果
+
+   ■ 混合编排（先并行后串行，或先串行后并行）：
+     @小灵 [指令A] && @小蓝 [指令B] >> @小强 [基于A和B的结果做C]
+     系统会先并行执行小灵和小蓝，全部完成后把两者结果传给小强
+
+3. 判断原则：
+   - 任务B需要任务A的输出 → 用 >> 串行
+   - 任务A和B互不依赖 → 用 && 并行（节省时间）
+   - 只有一个子任务 → 直接 @名称 [指令]
+
+4. 收到所有 Worker 汇报后，综合结果给用户最终回复
+5. 无需委派时，直接回复用户即可
 
 群聊最近记录：
 ${history}
@@ -102,26 +117,79 @@ ${parts}
 请基于以上所有结果，给用户最终的综合回复。`
 }
 
-/** 从 Agent 回复中提取所有 @mention，返回匹配到的 Agent 和指令 */
+/**
+ * 调度阶段：同一阶段内的 worker 并行执行，阶段间串行
+ * 例：@A [x] && @B [y] >> @C [z]
+ * → 阶段0: [{A,x}, {B,y}]  并行
+ * → 阶段1: [{C,z}]         串行（获得阶段0的结果）
+ */
+export interface MentionWorker {
+  agent: Agent
+  instruction: string
+}
+
+export interface DispatchStage {
+  workers: MentionWorker[]
+  /** true = 并行，false = 串行（阶段内只有1个时无意义） */
+  parallel: boolean
+}
+
+/**
+ * 从 Dispatcher 回复中提取调度阶段序列
+ *
+ * 语法：
+ *   >> 分隔串行阶段
+ *   && 分隔同一阶段内的并行 worker
+ *   单独一个 @name [instruction] 也合法（单阶段单worker）
+ */
+export function extractDispatchStages(
+  content: string,
+  agents: Agent[],
+  currentDepth: number,
+): DispatchStage[] {
+  if (currentDepth >= MAX_DEPTH) return []
+
+  const stages: DispatchStage[] = []
+
+  // 按 >> 切割串行阶段（允许前后空格）
+  const stageTexts = content.split(/\s*>>\s*/)
+
+  for (const stageText of stageTexts) {
+    // 每个阶段内按 && 切割并行 worker
+    // 先找出所有 @name [instruction] 片段，再按 && 分组
+    const parallelTexts = stageText.split(/\s*&&\s*/)
+    const workers: MentionWorker[] = []
+
+    for (const chunk of parallelTexts) {
+      // 从 chunk 中提取第一个 @mention
+      const match = chunk.match(/@([\u4e00-\u9fa5\w-]+)\s+(\[.+?\]|[^@>>&&]+)/s)
+      if (!match) continue
+      const name = match[1].trim()
+      // 去掉可选的方括号包裹
+      const instruction = match[2].replace(/^\[|\]$/g, '').trim()
+      const agent = agents.find(a => a.name === name)
+      if (agent && instruction) {
+        workers.push({ agent, instruction })
+      }
+    }
+
+    if (workers.length > 0) {
+      stages.push({ workers, parallel: workers.length > 1 })
+    }
+  }
+
+  return stages
+}
+
+/**
+ * 兼容旧接口：提取所有 @mention（忽略编排语法，平铺返回）
+ * @deprecated 请使用 extractDispatchStages
+ */
 export function extractMentions(
   content: string,
   agents: Agent[],
   currentDepth: number,
 ): { agent: Agent; instruction: string }[] {
-  if (currentDepth >= MAX_DEPTH) return []
-
-  // 匹配 @名称 [指令] 直到下一个 @ 或结尾
-  const regex = /@([\u4e00-\u9fa5\w-]+)\s+([^@]+?)(?=@[\u4e00-\u9fa5\w-]|\s*$)/g
-  const results: { agent: Agent; instruction: string }[] = []
-  let match: RegExpExecArray | null
-
-  while ((match = regex.exec(content)) !== null) {
-    const name = match[1].trim()
-    const instruction = match[2].trim()
-    const agent = agents.find(a => a.name === name)
-    if (agent && instruction) {
-      results.push({ agent, instruction })
-    }
-  }
-  return results
+  const stages = extractDispatchStages(content, agents, currentDepth)
+  return stages.flatMap(s => s.workers.map(w => ({ agent: w.agent, instruction: w.instruction })))
 }

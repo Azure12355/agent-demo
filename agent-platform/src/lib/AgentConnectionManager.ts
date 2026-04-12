@@ -11,7 +11,7 @@
 import { useAgentStore } from '../store/agentStore'
 import type { Agent, TaskStep } from '../types'
 import { useDispatcherStore } from '../store/dispatcherStore'
-import { extractMentions, buildWorkerMessage, buildSummaryMessage } from './dispatcherProtocol'
+import { extractDispatchStages, buildWorkerMessage, buildSummaryMessage } from './dispatcherProtocol'
 
 const RECONNECT_BASE = 2000
 const RECONNECT_MAX = 30000
@@ -212,10 +212,6 @@ class AgentConnectionManager {
     const { agents } = useAgentStore.getState()
     return agents.find(a => a.status === 'online' || a.status === 'working')?.id
       ?? agents[0]?.id
-  }
-
-  private _firstConn(): ConnState | undefined {
-    return this.conns.values().next().value
   }
 
   private async _openConnection(agentId: string, url: string, token: string) {
@@ -632,7 +628,9 @@ class AgentConnectionManager {
   }
 
   /**
-   * Dispatcher 或 Worker 回复结束后，检查是否含 @mention 并路由（串行链式执行）
+   * Dispatcher 或 Worker 回复结束后，检查是否含 @mention 并路由
+   * 支持：串行（>>）、并行（&&）、混合编排
+   *
    * agentId: 刚完成回复的 agent
    * content: 完整回复内容
    */
@@ -642,34 +640,31 @@ class AgentConnectionManager {
     const agents = store.agents
     const dispatcher = agents.find(a => a.isDispatcher)
 
-    // ── 情况1：这是 Dispatcher 的回复，提取 @mention 建立串行链 ──
+    // ── 情况1：这是 Dispatcher 的回复，解析编排阶段 ──
     if (dispatcher && agentId === dispatcher.id) {
       const depth = dStore.dispatchDepth
-      const mentions = extractMentions(content, agents, depth)
+      const dispatchStages = extractDispatchStages(content, agents, depth)
 
-      if (mentions.length > 0) {
+      if (dispatchStages.length > 0) {
         const originalMsg = dStore.originalUserMessage || ''
 
-        // 注册串行 worker 链
-        dStore.startDispatch(
-          mentions.map(m => ({ agentId: m.agent.id, agentName: m.agent.name, instruction: m.instruction })),
-          originalMsg,
-          dispatcher.id,
-          depth,
-        )
+        // 注册阶段化调度计划
+        dStore.startDispatch(dispatchStages, originalMsg, dispatcher.id, depth)
 
-        // 只启动第一个 worker
-        this._dispatchNextWorker()
+        // 启动第一个阶段（可能是并行的）
+        this._dispatchCurrentStage()
         return
       }
     }
 
-    // ── 情况2：这是 Worker 的回复，当前 activeWorker 完成 ──
+    // ── 情况2：这是 Worker 的回复，推进调度链 ──
     if (dStore.isDispatching()) {
-      const active = dStore.activeWorker()
-      if (active && active.agentId === agentId) {
-        // 清除超时 timer
-        if (active.timerHandle) clearTimeout(active.timerHandle)
+      const stage = dStore.currentStage()
+      const workerInStage = stage?.workers.find(w => w.agentId === agentId && w.reply === null)
+
+      if (workerInStage) {
+        // 清除该 worker 的超时 timer
+        if (workerInStage.timerHandle) clearTimeout(workerInStage.timerHandle)
 
         // 插入汇报气泡
         const workerAgent = agents.find(a => a.id === agentId)
@@ -683,88 +678,123 @@ class AgentConnectionManager {
             dispatchMeta: {
               fromAgentId: agentId,
               toAgentId: dispatcher.id,
-              instruction: active.instruction.slice(0, 80),
+              instruction: workerInStage.instruction.slice(0, 80),
             },
           })
         }
 
-        // 推进链：标记当前完成，获取下一个
-        const { nextWorker, allDone } = dStore.completeCurrentWorker(content)
+        // 标记该 worker 完成，判断阶段 & 全局是否结束
+        const { stageComplete, allDone } = dStore.completeWorkerInStage(agentId, content)
 
         if (allDone) {
           this._triggerSummary()
-        } else if (nextWorker) {
-          // 串行：启动下一个 worker
-          this._dispatchNextWorker()
+        } else if (stageComplete) {
+          // 当前阶段全部完成，启动下一阶段
+          this._dispatchCurrentStage()
         }
+        // stageComplete=false：当前阶段还有并行 worker 在跑，继续等待
       }
     }
   }
 
-  /** 启动当前链中激活的 worker */
-  private _dispatchNextWorker() {
+  /**
+   * 启动当前阶段的所有 worker。
+   * - 并行阶段：同时发送所有 worker 消息
+   * - 串行单 worker 阶段：只发送一条消息
+   */
+  private _dispatchCurrentStage() {
     const store = useAgentStore.getState()
     const dStore = useDispatcherStore.getState()
     const agents = store.agents
     const dispatcher = agents.find(a => a.isDispatcher)
     if (!dispatcher) return
 
-    const active = dStore.activeWorker()
-    if (!active) return
+    const stage = dStore.currentStage()
+    if (!stage) return
 
-    const { originalUserMessage, completedResults } = dStore
-    const depth = dStore.dispatchDepth
+    const { originalUserMessage, completedResults, dispatchDepth: depth } = dStore
 
-    // 插入调度气泡
+    // 标注当前阶段是并行还是串行
+    const stageLabel = stage.parallel
+      ? `并行阶段（${stage.workers.map(w => w.agentName).join(' & ')}）`
+      : `串行任务（${stage.workers[0]?.agentName}）`
+
     store.addGroupMessage({
       id: crypto.randomUUID(),
       agentId: 'system',
-      content: `${dispatcher.name} 委派 → ${active.agentName}：${active.instruction.slice(0, 80)}`,
+      content: `[调度] 开始执行 ${stageLabel}`,
       timestamp: Date.now(),
-      type: 'dispatch',
-      dispatchMeta: {
-        fromAgentId: dispatcher.id,
-        toAgentId: active.agentId,
-        instruction: active.instruction.slice(0, 80),
-        depth,
-      },
+      type: 'system',
     })
 
-    // 构建 Worker 消息（注入前序结果）
-    const workerMsg = buildWorkerMessage(
-      active.instruction,
-      dispatcher,
-      agents,
-      originalUserMessage,
-      completedResults.length > 0 ? completedResults : undefined,
-    )
-    const conn = this.conns.get(active.agentId)
-    if (conn) {
-      conn.lastUserMessage = active.instruction
-      conn.pendingPrivateAgentId = null
-      this._sendChatMessage(conn, workerMsg)
-    }
-
-    // 设置超时
-    const timer = setTimeout(() => {
-      const currentActive = useDispatcherStore.getState().activeWorker()
-      if (!currentActive || currentActive.agentId !== active.agentId) return
+    for (const worker of stage.workers) {
+      // 插入调度气泡
       store.addGroupMessage({
         id: crypto.randomUUID(),
         agentId: 'system',
-        content: `${active.agentName} 响应超时`,
+        content: `${dispatcher.name} 委派 → ${worker.agentName}：${worker.instruction.slice(0, 80)}`,
+        timestamp: Date.now(),
+        type: 'dispatch',
+        dispatchMeta: {
+          fromAgentId: dispatcher.id,
+          toAgentId: worker.agentId,
+          instruction: worker.instruction.slice(0, 80),
+          depth,
+        },
+      })
+
+      // 构建 Worker 消息（注入前序阶段结果）
+      const workerMsg = buildWorkerMessage(
+        worker.instruction,
+        dispatcher,
+        agents,
+        originalUserMessage,
+        completedResults.length > 0 ? completedResults : undefined,
+      )
+
+      const conn = this.conns.get(worker.agentId)
+      if (conn) {
+        conn.lastUserMessage = worker.instruction
+        conn.pendingPrivateAgentId = null
+        this._sendChatMessage(conn, workerMsg)
+      }
+
+      // 为每个 worker 单独设置超时
+      this._setWorkerTimeout(worker.agentId, worker.agentName)
+    }
+  }
+
+  /** 为指定 worker 设置超时，超时后自动推进调度链 */
+  private _setWorkerTimeout(agentId: string, agentName: string) {
+    const timer = setTimeout(() => {
+      const dStore = useDispatcherStore.getState()
+      const stage = dStore.currentStage()
+      const worker = stage?.workers.find(w => w.agentId === agentId && w.reply === null)
+      if (!worker) return  // 已完成，忽略
+
+      useAgentStore.getState().addGroupMessage({
+        id: crypto.randomUUID(),
+        agentId: 'system',
+        content: `${agentName} 响应超时，跳过`,
         timestamp: Date.now(),
         type: 'system',
       })
-      const { allDone } = useDispatcherStore.getState().completeCurrentWorker(`（${active.agentName} 未在规定时间内响应，任务超时）`)
+
+      const { stageComplete, allDone } = dStore.completeWorkerInStage(
+        agentId,
+        `（${agentName} 未在规定时间内响应，任务超时）`,
+      )
+
       if (allDone) this._triggerSummary()
-      else this._dispatchNextWorker()
+      else if (stageComplete) this._dispatchCurrentStage()
     }, 300000)
 
-    // 把 timer 写入当前 active worker
-    const workers = useDispatcherStore.getState().workerChain
-    const pw = workers[useDispatcherStore.getState().currentChainIndex]
-    if (pw) pw.timerHandle = timer
+    // 把 timer 写入 store，供后续取消
+    const stage = useDispatcherStore.getState().currentStage()
+    if (stage) {
+      const worker = stage.workers.find(w => w.agentId === agentId)
+      if (worker) worker.timerHandle = timer
+    }
   }
 
   /** 所有 Worker 完成后，构建汇总消息发给 Dispatcher */
