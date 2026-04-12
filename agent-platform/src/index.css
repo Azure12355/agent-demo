@@ -1,0 +1,29 @@
+@import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+@theme {
+  --color-claw-primary: #FF5A2D;
+  --color-claw-accent: #FF8A5B;
+  --color-claw-bg: #0F0F0F;
+  --color-claw-surface: #1A1A1A;
+  --color-claw-border: #2A2A2A;
+  --color-claw-muted: #8B7F77;
+  --font-pixel: "Press Start 2P", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: #F7F7F7;
+  color: #1A1A1A;
+  font-family: system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  width: 100%;
+  height: 100vh;
+}
