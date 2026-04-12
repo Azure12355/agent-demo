@@ -566,6 +566,35 @@ export default function StudioPage() {
   const canvasRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
 
+  const [chatWidth, setChatWidth] = useState(360)
+  const isDragging = useRef(false)
+  const startX = useRef(0)
+  const startWidth = useRef(360)
+
+  const onDragStart = (e: React.MouseEvent) => {
+    isDragging.current = true
+    startX.current = e.clientX
+    startWidth.current = chatWidth
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    const onMove = (ev: MouseEvent) => {
+      if (!isDragging.current) return
+      const delta = ev.clientX - startX.current
+      const newWidth = Math.max(260, Math.min(600, startWidth.current + delta))
+      setChatWidth(newWidth)
+    }
+    const onUp = () => {
+      isDragging.current = false
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+  }
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
@@ -574,7 +603,7 @@ export default function StudioPage() {
     <div style={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
       {/* Left: Chat Panel */}
       <div style={{
-        width: '360px',
+        width: `${chatWidth}px`,
         flexShrink: 0,
         display: 'flex',
         flexDirection: 'column',
@@ -611,6 +640,22 @@ export default function StudioPage() {
 
         <MessageInput mode="group" forceCompact />
       </div>
+
+      {/* Resize Handle */}
+      <div
+        onMouseDown={onDragStart}
+        style={{
+          width: '4px',
+          flexShrink: 0,
+          cursor: 'col-resize',
+          backgroundColor: 'transparent',
+          transition: 'background-color 0.15s',
+          position: 'relative',
+          zIndex: 10,
+        }}
+        onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = 'rgba(99,102,241,0.3)' }}
+        onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent' }}
+      />
 
       {/* Right: Pixel Canvas */}
       <div
