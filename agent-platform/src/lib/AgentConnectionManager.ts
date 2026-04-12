@@ -155,6 +155,7 @@ interface ConnState {
   retryCount: number
   retryTimer: ReturnType<typeof setTimeout> | null
   workingTimer: ReturnType<typeof setTimeout> | null
+  pendingMessage: { content: string; sessionKey?: string; userMessageId?: string } | null  // 等待连接就绪后发送
 }
 
 class AgentConnectionManager {
@@ -253,6 +254,7 @@ class AgentConnectionManager {
       retryCount: 0,
       retryTimer: null,
       workingTimer: null,
+      pendingMessage: null,
     }
     this.conns.set(agentId, conn)
 
@@ -303,6 +305,12 @@ class AgentConnectionManager {
           timestamp: Date.now(),
           type: 'system',
         })
+        // 消费连接就绪前缓存的消息
+        if (conn.pendingMessage) {
+          const { content, sessionKey, userMessageId } = conn.pendingMessage
+          conn.pendingMessage = null
+          this._sendChatMessage(conn, content, sessionKey, userMessageId)
+        }
       }
       return
     }
@@ -567,7 +575,15 @@ class AgentConnectionManager {
   }
 
   private _sendChatMessage(conn: ConnState, content: string, sessionKey?: string, userMessageId?: string): boolean {
-    if (conn.ws.readyState !== WebSocket.OPEN) return false
+    if (conn.ws.readyState !== WebSocket.OPEN) {
+      // 连接未就绪，缓存消息，等 hello-ok 后自动发送（只保留最新一条）
+      conn.pendingMessage = { content, sessionKey, userMessageId }
+      // 如果连接已断开，触发重连
+      if (conn.ws.readyState === WebSocket.CLOSED || conn.ws.readyState === WebSocket.CLOSING) {
+        this._openConnection(conn.agentId, conn.url, conn.token)
+      }
+      return false
+    }
     store_updateWorking(conn.agentId)
     this._clearWorkingTimer(conn)
 
