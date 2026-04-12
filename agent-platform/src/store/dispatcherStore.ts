@@ -11,22 +11,41 @@ export interface StageWorker {
 
 export interface ActiveStage {
   workers: StageWorker[]
-  parallel: boolean            // true = 同阶段内并行；false = 单worker串行阶段
+  parallel: boolean
 }
 
+/** 历史轮次中某个 worker 的完成记录 */
+export interface WorkerResult {
+  round: number
+  agentId: string
+  agentName: string
+  instruction: string
+  reply: string
+}
+
+const MAX_ROUNDS = 5
+
 interface DispatcherStore {
-  /** 待执行的阶段队列（index 0 = 当前阶段） */
+  /** 待执行的阶段队列 */
   stages: ActiveStage[]
   currentStageIndex: number
 
-  /** 已完成的所有 worker 结果（按完成顺序累积） */
-  completedResults: { agentId: string; agentName: string; instruction: string; reply: string }[]
+  /** 当前轮次（从 1 开始） */
+  roundIndex: number
+
+  /** 所有轮次已完成的 worker 结果（跨轮累积，不清空） */
+  completedResults: WorkerResult[]
 
   dispatchDepth: number
   originalUserMessage: string
   dispatcherAgentId: string | null
 
-  /** 启动整个调度链，传入 DispatchStage[] */
+  /** 是否正处于等待 Dispatcher 汇总回复的阶段（不应解析新派发） */
+  awaitingDispatcherSummary: boolean
+
+  // ── 核心方法 ─────────────────────────────────────────────────────────
+
+  /** 第一轮：初始化整个调度链 */
   startDispatch: (
     stages: DispatchStage[],
     userMessage: string,
@@ -34,75 +53,85 @@ interface DispatcherStore {
     depth?: number,
   ) => void
 
-  /** 当前阶段 */
+  /** 新一轮：在原有 completedResults 基础上，追加新阶段 */
+  startNextRound: (stages: DispatchStage[]) => void
+
   currentStage: () => ActiveStage | null
 
-  /**
-   * 标记某个 worker（agentId）完成。
-   * 返回：
-   *   - stageComplete=false：当前阶段还有未完成的并行 worker，继续等待
-   *   - stageComplete=true, allDone=false：当前阶段完成，还有下一阶段
-   *   - stageComplete=true, allDone=true：所有阶段全部完成
-   */
   completeWorkerInStage: (agentId: string, reply: string) => {
     stageComplete: boolean
     allDone: boolean
   }
 
-  clearDispatch: () => void
+  /** 进入等待 Dispatcher 汇总状态 */
+  setAwaitingDispatcherSummary: (val: boolean) => void
+
+  /** 轮次上限检查 */
+  hasReachedMaxRounds: () => boolean
+
+  /** 最终清理（任务真正结束时调用） */
+  finalClear: () => void
+
   isDispatching: () => boolean
 
-  // ── 兼容旧接口（供 AgentConnectionManager 内部迁移过渡） ────────────────
-  /** @deprecated 用 currentStage().workers 替代 */
+  // ── 兼容旧接口 ────────────────────────────────────────────────────────
   pendingWorkers: StageWorker[]
-  /** @deprecated 用 completeWorkerInStage 替代 */
-  activeWorker: () => StageWorker | null
-  /** @deprecated 用 completeWorkerInStage 替代 */
-  completeCurrentWorker: (reply: string) => { nextWorker: StageWorker | null; allDone: boolean }
   workerChain: StageWorker[]
   currentChainIndex: number
+  activeWorker: () => StageWorker | null
+  completeCurrentWorker: (reply: string) => { nextWorker: StageWorker | null; allDone: boolean }
+  /** @deprecated 用 finalClear 替代 */
+  clearDispatch: () => void
 }
 
 export const useDispatcherStore = create<DispatcherStore>((set, get) => ({
   stages: [],
   currentStageIndex: 0,
+  roundIndex: 0,
   completedResults: [],
   dispatchDepth: 0,
   originalUserMessage: '',
   dispatcherAgentId: null,
+  awaitingDispatcherSummary: false,
 
-  // ── 兼容字段初始值 ────────────────────────────────────────────────────
   pendingWorkers: [],
   workerChain: [],
   currentChainIndex: 0,
 
   startDispatch: (stages, userMessage, dispatcherAgentId, depth = 0) => {
-    // 清理旧 timer
-    const old = get().stages
-    old.forEach(s => s.workers.forEach(w => { if (w.timerHandle) clearTimeout(w.timerHandle) }))
+    get().stages.forEach(s => s.workers.forEach(w => { if (w.timerHandle) clearTimeout(w.timerHandle) }))
 
-    const activeStages: ActiveStage[] = stages.map(s => ({
-      parallel: s.parallel,
-      workers: s.workers.map(w => ({
-        agentId: w.agent.id,
-        agentName: w.agent.name,
-        instruction: w.instruction,
-        reply: null,
-        timerHandle: null,
-      })),
-    }))
-
+    const activeStages = _toActiveStages(stages)
     set({
       stages: activeStages,
       currentStageIndex: 0,
+      roundIndex: 1,
       completedResults: [],
       originalUserMessage: userMessage,
       dispatcherAgentId,
       dispatchDepth: depth,
+      awaitingDispatcherSummary: false,
       pendingWorkers: activeStages[0]?.workers ?? [],
       workerChain: activeStages.flatMap(s => s.workers),
       currentChainIndex: 0,
     })
+  },
+
+  startNextRound: (stages) => {
+    get().stages.forEach(s => s.workers.forEach(w => { if (w.timerHandle) clearTimeout(w.timerHandle) }))
+
+    const activeStages = _toActiveStages(stages)
+    const nextRound = get().roundIndex + 1
+    set(_state => ({
+      stages: activeStages,
+      currentStageIndex: 0,
+      roundIndex: nextRound,
+      awaitingDispatcherSummary: false,
+      pendingWorkers: activeStages[0]?.workers ?? [],
+      workerChain: activeStages.flatMap(s => s.workers),
+      currentChainIndex: 0,
+      // completedResults 保留，不清空
+    }))
   },
 
   currentStage: () => {
@@ -111,11 +140,10 @@ export const useDispatcherStore = create<DispatcherStore>((set, get) => ({
   },
 
   completeWorkerInStage: (agentId, reply) => {
-    const { stages, currentStageIndex, completedResults } = get()
+    const { stages, currentStageIndex, completedResults, roundIndex } = get()
     const stage = stages[currentStageIndex]
     if (!stage) return { stageComplete: true, allDone: true }
 
-    // 找到对应 worker 并标记完成
     const updatedWorkers = stage.workers.map(w =>
       w.agentId === agentId ? { ...w, reply, timerHandle: null } : w
     )
@@ -124,11 +152,10 @@ export const useDispatcherStore = create<DispatcherStore>((set, get) => ({
     )
 
     const worker = stage.workers.find(w => w.agentId === agentId)
-    const newResults = worker
-      ? [...completedResults, { agentId: worker.agentId, agentName: worker.agentName, instruction: worker.instruction, reply }]
+    const newResults: WorkerResult[] = worker
+      ? [...completedResults, { round: roundIndex, agentId: worker.agentId, agentName: worker.agentName, instruction: worker.instruction, reply }]
       : completedResults
 
-    // 检查当前阶段是否全部完成
     const stageComplete = updatedWorkers.every(w => w.reply !== null)
     const nextStageIndex = currentStageIndex + 1
     const allDone = stageComplete && nextStageIndex >= stages.length
@@ -137,24 +164,28 @@ export const useDispatcherStore = create<DispatcherStore>((set, get) => ({
       stages: updatedStages,
       completedResults: newResults,
       currentStageIndex: stageComplete ? nextStageIndex : currentStageIndex,
-      pendingWorkers: stageComplete
-        ? (updatedStages[nextStageIndex]?.workers ?? [])
-        : updatedWorkers,
+      pendingWorkers: stageComplete ? (updatedStages[nextStageIndex]?.workers ?? []) : updatedWorkers,
       workerChain: updatedStages.flatMap(s => s.workers),
     })
 
     return { stageComplete, allDone }
   },
 
-  clearDispatch: () => {
+  setAwaitingDispatcherSummary: (val) => set({ awaitingDispatcherSummary: val }),
+
+  hasReachedMaxRounds: () => get().roundIndex >= MAX_ROUNDS,
+
+  finalClear: () => {
     get().stages.forEach(s => s.workers.forEach(w => { if (w.timerHandle) clearTimeout(w.timerHandle) }))
     set({
       stages: [],
       currentStageIndex: 0,
+      roundIndex: 0,
       completedResults: [],
       originalUserMessage: '',
       dispatcherAgentId: null,
       dispatchDepth: 0,
+      awaitingDispatcherSummary: false,
       pendingWorkers: [],
       workerChain: [],
       currentChainIndex: 0,
@@ -162,16 +193,15 @@ export const useDispatcherStore = create<DispatcherStore>((set, get) => ({
   },
 
   isDispatching: () => {
-    const { stages } = get()
-    return stages.length > 0 && stages.some(s => s.workers.some(w => w.reply === null))
+    const { stages, awaitingDispatcherSummary } = get()
+    return awaitingDispatcherSummary || (stages.length > 0 && stages.some(s => s.workers.some(w => w.reply === null)))
   },
 
-  // ── 兼容旧接口实现 ─────────────────────────────────────────────────────
+  // ── 兼容旧接口 ────────────────────────────────────────────────────────
 
   activeWorker: () => {
     const stage = get().currentStage()
-    if (!stage) return null
-    return stage.workers.find(w => w.reply === null) ?? null
+    return stage?.workers.find(w => w.reply === null) ?? null
   },
 
   completeCurrentWorker: (reply: string) => {
@@ -183,4 +213,19 @@ export const useDispatcherStore = create<DispatcherStore>((set, get) => ({
     const nextWorker = (!allDone && stageComplete) ? (nextStage?.workers[0] ?? null) : null
     return { nextWorker, allDone }
   },
+
+  clearDispatch: () => get().finalClear(),
 }))
+
+function _toActiveStages(stages: DispatchStage[]): ActiveStage[] {
+  return stages.map(s => ({
+    parallel: s.parallel,
+    workers: s.workers.map(w => ({
+      agentId: w.agent.id,
+      agentName: w.agent.name,
+      instruction: w.instruction,
+      reply: null,
+      timerHandle: null,
+    })),
+  }))
+}

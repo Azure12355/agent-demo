@@ -11,7 +11,7 @@
 import { useAgentStore } from '../store/agentStore'
 import type { Agent, TaskStep } from '../types'
 import { useDispatcherStore } from '../store/dispatcherStore'
-import { extractDispatchStages, buildWorkerMessage, buildSummaryMessage } from './dispatcherProtocol'
+import { extractDispatchStages, buildWorkerMessage, buildSummaryForDispatcher } from './dispatcherProtocol'
 
 const RECONNECT_BASE = 2000
 const RECONNECT_MAX = 30000
@@ -629,10 +629,7 @@ class AgentConnectionManager {
 
   /**
    * Dispatcher 或 Worker 回复结束后，检查是否含 @mention 并路由
-   * 支持：串行（>>）、并行（&&）、混合编排
-   *
-   * agentId: 刚完成回复的 agent
-   * content: 完整回复内容
+   * 支持：串行（>>）、并行（&&）、混合编排，以及 ReAct 多轮循环
    */
   private _handleDispatchRouting(agentId: string, content: string) {
     const store = useAgentStore.getState()
@@ -640,30 +637,44 @@ class AgentConnectionManager {
     const agents = store.agents
     const dispatcher = agents.find(a => a.isDispatcher)
 
-    // ── 情况1：这是 Dispatcher 的回复，解析编排阶段 ──
+    // ── 情况1：这是 Dispatcher 的回复 ──────────────────────────────────
     if (dispatcher && agentId === dispatcher.id) {
-      const depth = dStore.dispatchDepth
-      const dispatchStages = extractDispatchStages(content, agents, depth)
+      // 无论是哪种情况的 Dispatcher 回复，先清除等待汇总标记
+      dStore.setAwaitingDispatcherSummary(false)
+
+      const dispatchStages = extractDispatchStages(content, agents, dStore.dispatchDepth)
 
       if (dispatchStages.length > 0) {
+        // Dispatcher 决定继续派发
         const originalMsg = dStore.originalUserMessage || ''
 
-        // 注册阶段化调度计划
-        dStore.startDispatch(dispatchStages, originalMsg, dispatcher.id, depth)
+        if (dStore.roundIndex === 0) {
+          // 第一轮：初始化
+          dStore.startDispatch(dispatchStages, originalMsg, dispatcher.id, dStore.dispatchDepth)
+        } else {
+          // 后续轮次：保留历史结果，开启新轮
+          dStore.startNextRound(dispatchStages)
+        }
 
-        // 启动第一个阶段（可能是并行的）
         this._dispatchCurrentStage()
         return
       }
+
+      // 没有 @mention → Dispatcher 认为任务完成，输出最终回复
+      if (dStore.isDispatching()) {
+        // 是在循环中输出的最终结果（汇总回复已展示），清理状态
+        dStore.finalClear()
+      }
+      // 如果本来就不在调度中（用户直接问话），也无需处理
+      return
     }
 
-    // ── 情况2：这是 Worker 的回复，推进调度链 ──
-    if (dStore.isDispatching()) {
+    // ── 情况2：这是 Worker 的回复 ───────────────────────────────────────
+    if (dStore.isDispatching() && !dStore.awaitingDispatcherSummary) {
       const stage = dStore.currentStage()
       const workerInStage = stage?.workers.find(w => w.agentId === agentId && w.reply === null)
 
       if (workerInStage) {
-        // 清除该 worker 的超时 timer
         if (workerInStage.timerHandle) clearTimeout(workerInStage.timerHandle)
 
         // 插入汇报气泡
@@ -683,17 +694,61 @@ class AgentConnectionManager {
           })
         }
 
-        // 标记该 worker 完成，判断阶段 & 全局是否结束
         const { stageComplete, allDone } = dStore.completeWorkerInStage(agentId, content)
 
         if (allDone) {
-          this._triggerSummary()
+          // 当前轮次所有阶段完成，触发汇总并等待 Dispatcher 评估
+          this._triggerRoundSummary()
         } else if (stageComplete) {
-          // 当前阶段全部完成，启动下一阶段
           this._dispatchCurrentStage()
         }
-        // stageComplete=false：当前阶段还有并行 worker 在跑，继续等待
       }
+    }
+  }
+
+  /**
+   * 当前轮次所有 Worker 全部完成，构建汇总消息发给 Dispatcher。
+   * Dispatcher 会评估结果：继续派发（新轮次）或输出最终回复（终止）。
+   */
+  private _triggerRoundSummary() {
+    const dStore = useDispatcherStore.getState()
+    const store = useAgentStore.getState()
+    const agents = store.agents
+    const dispatcher = agents.find(a => a.isDispatcher)
+    if (!dispatcher) return
+
+    const { completedResults, roundIndex, originalUserMessage } = dStore
+    const maxRoundsReached = dStore.hasReachedMaxRounds()
+
+    // 本轮 worker 结果（round === roundIndex 的条目）
+    const currentRoundWorkers = completedResults
+      .filter(r => r.round === roundIndex)
+      .map(r => ({ agentName: r.agentName, instruction: r.instruction, reply: r.reply }))
+
+    const summaryMsg = buildSummaryForDispatcher(
+      currentRoundWorkers,
+      completedResults,
+      roundIndex,
+      originalUserMessage,
+      maxRoundsReached,
+    )
+
+    // 标记进入等待 Dispatcher 评估状态（避免把 Dispatcher 的汇总回复误判为用户直接输入的回复）
+    dStore.setAwaitingDispatcherSummary(true)
+
+    store.addGroupMessage({
+      id: crypto.randomUUID(),
+      agentId: 'system',
+      content: `[第 ${roundIndex} 轮完成，等待 ${dispatcher.name} 评估]`,
+      timestamp: Date.now(),
+      type: 'system',
+    })
+
+    const conn = this.conns.get(dispatcher.id)
+    if (conn) {
+      conn.lastUserMessage = `第 ${roundIndex} 轮所有 Worker 已完成`
+      conn.pendingPrivateAgentId = null
+      this._sendChatMessage(conn, summaryMsg)
     }
   }
 
@@ -785,7 +840,7 @@ class AgentConnectionManager {
         `（${agentName} 未在规定时间内响应，任务超时）`,
       )
 
-      if (allDone) this._triggerSummary()
+      if (allDone) this._triggerRoundSummary()
       else if (stageComplete) this._dispatchCurrentStage()
     }, 300000)
 
@@ -795,31 +850,6 @@ class AgentConnectionManager {
       const worker = stage.workers.find(w => w.agentId === agentId)
       if (worker) worker.timerHandle = timer
     }
-  }
-
-  /** 所有 Worker 完成后，构建汇总消息发给 Dispatcher */
-  private _triggerSummary() {
-    const dStore = useDispatcherStore.getState()
-    const store = useAgentStore.getState()
-    const agents = store.agents
-    const dispatcher = agents.find(a => a.isDispatcher)
-    if (!dispatcher) return
-
-    const workers = dStore.pendingWorkers.map(w => ({
-      agentName: w.agentName,
-      instruction: w.instruction,
-      reply: w.reply ?? '',
-    }))
-
-    const summaryMsg = buildSummaryMessage(workers)
-    const conn = this.conns.get(dispatcher.id)
-    if (conn) {
-      conn.lastUserMessage = '请综合所有 Worker 结果'
-      conn.pendingPrivateAgentId = null
-      this._sendChatMessage(conn, summaryMsg)
-    }
-
-    dStore.clearDispatch()
   }
 
   private _scheduleReconnect(conn: ConnState) {

@@ -1,4 +1,5 @@
 import type { Agent, Message } from '../types'
+import type { WorkerResult } from '../store/dispatcherStore'
 
 const MAX_DEPTH = 3
 const STATUS_ZH: Record<string, string> = {
@@ -29,7 +30,7 @@ function formatAgentRoster(agents: Agent[], excludeId: string): string {
   ).join('\n')
 }
 
-/** 构建注入给 Dispatcher 的完整消息 */
+/** 构建注入给 Dispatcher 的完整消息（首轮） */
 export function buildDispatcherMessage(
   userContent: string,
   dispatcher: Agent,
@@ -66,7 +67,13 @@ ${roster}
    - 任务A和B互不依赖 → 用 && 并行（节省时间）
    - 只有一个子任务 → 直接 @名称 [指令]
 
-4. 收到所有 Worker 汇报后，综合结果给用户最终回复
+4. 你处于持续工作模式（ReAct 循环）：
+   - 每轮 Worker 完成后，系统会把结果汇报给你
+   - 你需要评估结果：任务完整完成了吗？有没有遗漏或错误？
+   - 如果还需要继续工作 → 继续用 @mention 派发下一步
+   - 如果发现问题需要修复 → 派发验证或修复任务
+   - 只有当你确认任务完全完成，才直接回复用户（不包含任何 @mention）
+
 5. 无需委派时，直接回复用户即可
 
 群聊最近记录：
@@ -74,6 +81,58 @@ ${history}
 
 [用户消息]
 ${userContent}`
+}
+
+/**
+ * 构建汇总消息发给 Dispatcher（ReAct 循环模式）
+ * 把本轮 worker 结果 + 所有历史轮次已完成工作一起注入，让 Dispatcher 做出下一步决策
+ */
+export function buildSummaryForDispatcher(
+  currentRoundWorkers: { agentName: string; instruction: string; reply: string }[],
+  allCompletedResults: WorkerResult[],
+  roundIndex: number,
+  originalUserMessage: string,
+  maxRoundsReached: boolean,
+): string {
+  // 当前轮次结果
+  const currentParts = currentRoundWorkers.map(w =>
+    `--- 来自「${w.agentName}」---\n子任务：${w.instruction}\n${w.reply}`
+  ).join('\n\n')
+
+  // 历史轮次摘要（不含当前轮）
+  const prevRounds = allCompletedResults.filter(r => r.round < roundIndex)
+  let historySection = ''
+  if (prevRounds.length > 0) {
+    // 按轮次分组
+    const byRound = new Map<number, WorkerResult[]>()
+    prevRounds.forEach(r => {
+      if (!byRound.has(r.round)) byRound.set(r.round, [])
+      byRound.get(r.round)!.push(r)
+    })
+    const roundSummaries = [...byRound.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([round, results]) => {
+        const items = results.map(r =>
+          `  · ${r.agentName}：${r.instruction.slice(0, 60)} → ${r.reply.slice(0, 150)}${r.reply.length > 150 ? '…' : ''}`
+        ).join('\n')
+        return `第 ${round} 轮：\n${items}`
+      }).join('\n')
+    historySection = `\n\n[历史已完成工作]\n${roundSummaries}`
+  }
+
+  const limitWarning = maxRoundsReached
+    ? '\n\n⚠️ 已达到最大轮次限制，请直接给用户最终回复（不要再派发任务）。'
+    : ''
+
+  return `[第 ${roundIndex} 轮 Worker 全部完成]
+原始用户需求：${originalUserMessage}${historySection}
+
+[本轮结果]
+${currentParts}${limitWarning}
+
+请评估以上结果：
+- 任务完全完成 → 直接给用户最终回复
+- 需要继续工作 → 用 @mention 派发下一步任务`
 }
 
 /** 构建发给 Worker 的任务消息（支持注入前序结果） */
@@ -102,19 +161,14 @@ ${roster}
 请完成任务后直接输出结果。`
 }
 
-/** 构建所有 Worker 完成后发给 Dispatcher 的汇总消息 */
+/**
+ * 兼容旧接口（已废弃，内部重定向到 buildSummaryForDispatcher）
+ * @deprecated 用 buildSummaryForDispatcher
+ */
 export function buildSummaryMessage(
   workers: { agentName: string; instruction: string; reply: string }[],
 ): string {
-  const parts = workers.map(w =>
-    `--- 来自「${w.agentName}」的结果 ---\n子任务：${w.instruction}\n${w.reply}`
-  ).join('\n\n')
-
-  return `[所有 Worker 已完成，请综合汇总]
-
-${parts}
-
-请基于以上所有结果，给用户最终的综合回复。`
+  return buildSummaryForDispatcher(workers, [], 1, '', false)
 }
 
 /**
