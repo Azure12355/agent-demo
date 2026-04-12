@@ -13,6 +13,9 @@ const STATUS_LABEL: Record<string, string> = {
 const LOCAL_GW = 'ws://127.0.0.1:18789'
 const LOCAL_TOKEN = 'd157c94cf980bc365fb80667ca4da0caafbec1ac06606808'
 
+const XILING_GW = 'ws://127.0.0.1:18790'
+const XILING_TOKEN = 'xilingtoken123456789abcdef0123456789abcdef'
+
 const inputStyle: React.CSSProperties = {
   width: '100%', backgroundColor: '#FAFAFA', border: '1px solid #E8E8E8',
   borderRadius: '10px', padding: '10px 14px', color: '#1A1A1A', fontSize: '13px',
@@ -25,9 +28,11 @@ export default function ConnectPage() {
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<'ok' | 'fail' | null>(null)
   const [localStatus, setLocalStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle')
+  const [xilingStatus, setXilingStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle')
 
   // 检查本地 agent 状态
   const localAgent = agents.find(a => a.endpoint === LOCAL_GW)
+  const xilingAgent = agents.find(a => a.endpoint === XILING_GW)
 
   useEffect(() => {
     if (localAgent) {
@@ -37,6 +42,15 @@ export default function ConnectPage() {
       else setLocalStatus('idle')
     }
   }, [localAgent?.status])
+
+  useEffect(() => {
+    if (xilingAgent) {
+      if (xilingAgent.status === 'online' || xilingAgent.status === 'working') setXilingStatus('connected')
+      else if (xilingAgent.status === 'connecting') setXilingStatus('connecting')
+      else if (xilingAgent.status === 'error') setXilingStatus('error')
+      else setXilingStatus('idle')
+    }
+  }, [xilingAgent?.status])
 
   // ─── 本地 Gateway 一键接入 ───────────────────────────────────────────
 
@@ -65,6 +79,34 @@ export default function ConnectPage() {
       agentManager.disconnect(localAgent.id)
       removeAgent(localAgent.id)
       setLocalStatus('idle')
+    }
+  }
+
+  // ─── 小灵 一键接入 ────────────────────────────────────────────────────
+
+  const handleConnectXiling = async () => {
+    setXilingStatus('connecting')
+    if (xilingAgent) {
+      agentManager.connect(xilingAgent)
+      return
+    }
+    const agent = {
+      id: crypto.randomUUID(),
+      name: '小灵',
+      endpoint: XILING_GW,
+      token: XILING_TOKEN,
+      isDispatcher: false,
+      avatarSeed: 'xiling',
+    }
+    addAgent(agent)
+    agentManager.connect({ ...agent, status: 'offline' })
+  }
+
+  const handleDisconnectXiling = () => {
+    if (xilingAgent) {
+      agentManager.disconnect(xilingAgent.id)
+      removeAgent(xilingAgent.id)
+      setXilingStatus('idle')
     }
   }
 
@@ -112,7 +154,7 @@ export default function ConnectPage() {
     agentManager.connect(agent)
   }
 
-  const remoteAgents = agents.filter(a => a.endpoint !== LOCAL_GW)
+  const remoteAgents = agents.filter(a => a.endpoint !== LOCAL_GW && a.endpoint !== XILING_GW)
 
   return (
     <div style={{ height: '100%', overflowY: 'auto', padding: '32px 40px', backgroundColor: '#F7F7F7' }}>
@@ -203,6 +245,93 @@ export default function ConnectPage() {
               {localAgent.currentTask && (
                 <div style={{ fontSize: '11px', color: '#FF5A2D', backgroundColor: 'rgba(255,90,45,0.08)', padding: '3px 8px', borderRadius: '6px' }}>
                   {localAgent.currentTask}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ── 小灵 本地实例 ── */}
+        <div style={{
+          backgroundColor: '#FFFFFF', border: '1px solid #EBEBEB', borderRadius: '16px',
+          padding: '20px', marginBottom: '20px', boxShadow: '0 1px 4px rgba(0,0,0,0.04)',
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+            <div>
+              <h2 style={{ fontSize: '13px', fontWeight: 600, color: '#1A1A1A', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <img
+                  src="https://api.dicebear.com/7.x/pixel-art/svg?seed=xiling"
+                  style={{ width: '18px', height: '18px', borderRadius: '50%', imageRendering: 'pixelated' }}
+                  alt="小灵"
+                />
+                小灵
+              </h2>
+              <p style={{ fontSize: '11px', color: '#AAAAAA', marginTop: '2px' }}>
+                {XILING_GW} · agent: main · profile: xiling
+              </p>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {xilingStatus === 'connected' && (
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#2FBF71' }}>
+                  <Wifi size={13} /> 已连接
+                </span>
+              )}
+              {xilingStatus === 'connecting' && (
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#FFB020' }}>
+                  <Loader size={13} style={{ animation: 'spin 1s linear infinite' }} /> 连接中
+                </span>
+              )}
+              {xilingStatus === 'error' && (
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#E23D2D' }}>
+                  <WifiOff size={13} /> 连接失败
+                </span>
+              )}
+              {xilingStatus === 'connected' ? (
+                <button
+                  onClick={handleDisconnectXiling}
+                  style={{
+                    padding: '7px 16px', borderRadius: '8px', border: '1px solid #E8E8E8',
+                    backgroundColor: '#F5F5F5', color: '#666', fontSize: '13px', cursor: 'pointer',
+                  }}
+                >
+                  断开
+                </button>
+              ) : (
+                <button
+                  onClick={handleConnectXiling}
+                  disabled={xilingStatus === 'connecting'}
+                  style={{
+                    padding: '7px 16px', borderRadius: '8px', border: 'none',
+                    backgroundColor: xilingStatus === 'connecting' ? '#E8E8E8' : '#FF5A2D',
+                    color: xilingStatus === 'connecting' ? '#AAAAAA' : '#FFFFFF',
+                    fontSize: '13px', fontWeight: 500, cursor: xilingStatus === 'connecting' ? 'not-allowed' : 'pointer',
+                    transition: 'background-color 0.15s',
+                  }}
+                >
+                  一键连接
+                </button>
+              )}
+            </div>
+          </div>
+
+          {xilingAgent && xilingStatus === 'connected' && (
+            <div style={{
+              backgroundColor: 'rgba(47,191,113,0.06)', border: '1px solid rgba(47,191,113,0.2)',
+              borderRadius: '10px', padding: '10px 12px',
+              display: 'flex', alignItems: 'center', gap: '10px',
+            }}>
+              <img
+                src="https://api.dicebear.com/7.x/pixel-art/svg?seed=xiling"
+                style={{ width: '32px', height: '32px', borderRadius: '50%', imageRendering: 'pixelated' }}
+                alt="小灵"
+              />
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: '#1A1A1A' }}>小灵</div>
+                <div style={{ fontSize: '11px', color: '#2FBF71' }}>● 在线 · 就绪</div>
+              </div>
+              {xilingAgent.currentTask && (
+                <div style={{ fontSize: '11px', color: '#FF5A2D', backgroundColor: 'rgba(255,90,45,0.08)', padding: '3px 8px', borderRadius: '6px' }}>
+                  {xilingAgent.currentTask}
                 </div>
               )}
             </div>
