@@ -3,6 +3,7 @@ import { useAgentStore } from '../../store/agentStore'
 import type { Message } from '../../types'
 import { ThumbsUp, ThumbsDown, RefreshCw, Volume2, Copy, ChevronDown, ChevronUp, CheckCircle, Loader, AlertCircle } from 'lucide-react'
 import { marked } from 'marked'
+import { withAlpha } from '../../lib/agentColors'
 
 marked.setOptions({ breaks: true })
 
@@ -48,6 +49,52 @@ export default function MessageBubble({ msg }: { msg: Message }) {
   const task = msg.taskId ? tasks.find((t) => t.id === msg.taskId) : null
   const steps = task?.steps ?? []
 
+  const isDispatch = msg.type === 'dispatch'
+  const isReport = msg.type === 'report'
+
+  if (isDispatch || isReport) {
+    const meta = msg.dispatchMeta
+    const fromAgent = agents.find(a => a.id === meta?.fromAgentId)
+    const toAgent = agents.find(a => a.id === meta?.toAgentId)
+    const fromName = fromAgent?.name ?? meta?.fromAgentId ?? '?'
+    const toName = toAgent?.name ?? meta?.toAgentId ?? '?'
+    const accentColor = isDispatch ? '#6366F1' : '#10B981'
+    const bgColor = isDispatch ? 'rgba(99,102,241,0.05)' : 'rgba(16,185,129,0.05)'
+    const icon = isDispatch ? '🔀' : '📬'
+    const label = isDispatch ? '委派' : '汇报'
+
+    return (
+      <div style={{
+        margin: '6px 0',
+        borderLeft: `4px solid ${accentColor}`,
+        backgroundColor: bgColor,
+        borderRadius: '0 10px 10px 0',
+        padding: '8px 14px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '3px',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <span style={{ fontSize: '13px' }}>{icon}</span>
+          <span style={{ fontSize: '12px', fontWeight: 600, color: accentColor }}>
+            {fromName} {label} → {toName}
+          </span>
+          <span style={{ fontSize: '11px', color: '#CCCCCC', marginLeft: 'auto' }}>
+            {new Date(msg.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+          </span>
+        </div>
+        {meta?.instruction && (
+          <div style={{
+            fontSize: '12px', color: '#888',
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>
+            {meta.instruction}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   if (isSystem) {
     return (
       <div style={{ textAlign: 'center', padding: '4px 0', fontSize: '11px', color: '#BBBBBB' }}>
@@ -71,6 +118,7 @@ export default function MessageBubble({ msg }: { msg: Message }) {
   }
 
   // Agent message
+  const themeColor = agent?.themeColor ?? '#6366F1'
   const statusColor = STATUS_COLOR[agent?.status ?? 'offline']
   const statusLabel = STATUS_LABEL[agent?.status ?? 'offline']
   const hasSteps = steps.length > 0
@@ -104,14 +152,14 @@ export default function MessageBubble({ msg }: { msg: Message }) {
           </span>
           {agent?.isDispatcher && (
             <span style={{
-              fontSize: '10px', backgroundColor: 'rgba(255,90,45,0.1)', color: '#FF5A2D',
+              fontSize: '10px', backgroundColor: withAlpha(themeColor, 0.1), color: themeColor,
               padding: '1px 6px', borderRadius: '4px', fontWeight: 500,
             }}>调度</span>
           )}
           {msg.streaming ? (
-            <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: '#FF5A2D' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: themeColor }}>
               <span style={{
-                width: '5px', height: '5px', borderRadius: '50%', backgroundColor: '#FF5A2D',
+                width: '5px', height: '5px', borderRadius: '50%', backgroundColor: themeColor,
                 display: 'inline-block', animation: 'pulse 1s infinite',
               }} />
               回复中
@@ -127,12 +175,12 @@ export default function MessageBubble({ msg }: { msg: Message }) {
         {/* Quote bubble */}
         {msg.replyToContent && (
           <div style={{
-            borderLeft: '3px solid #FF5A2D', backgroundColor: 'rgba(255,90,45,0.05)',
+            borderLeft: `3px solid ${themeColor}`, backgroundColor: withAlpha(themeColor, 0.05),
             borderRadius: '0 8px 8px 0', padding: '5px 10px', marginBottom: '8px',
             fontSize: '12px', color: '#999', maxWidth: '100%',
             overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
           }}>
-            <span style={{ color: '#FF5A2D', fontWeight: 500, marginRight: '4px' }}>你：</span>
+            <span style={{ color: themeColor, fontWeight: 500, marginRight: '4px' }}>你：</span>
             {msg.replyToContent}
           </div>
         )}
