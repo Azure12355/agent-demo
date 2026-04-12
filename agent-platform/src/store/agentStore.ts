@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { Agent, Message, Task } from '../types'
+import type { Agent, Message, Task, TaskStep } from '../types'
 
 interface AgentStore {
   agents: Agent[]
@@ -21,6 +21,9 @@ interface AgentStore {
   finalizeAllStreaming: () => void
   addTask: (task: Task) => void
   updateTask: (id: string, updates: Partial<Task>) => void
+  addTaskStep: (taskId: string, step: TaskStep) => void
+  updateTaskStep: (taskId: string, stepId: string, updates: Partial<TaskStep>) => void
+  finalizeTaskSteps: (taskId: string) => void
   setActiveChat: (target: 'group' | string) => void
 }
 
@@ -121,6 +124,32 @@ export const useAgentStore = create<AgentStore>()(
       updateTask: (id, updates) =>
         set((s) => ({
           tasks: s.tasks.map((t) => t.id === id ? { ...t, ...updates } : t),
+        })),
+
+      addTaskStep: (taskId, step) =>
+        set((s) => ({
+          tasks: s.tasks.map((t) =>
+            t.id === taskId ? { ...t, steps: [...(t.steps ?? []), step] } : t
+          ),
+        })),
+
+      updateTaskStep: (taskId, stepId, updates) =>
+        set((s) => ({
+          tasks: s.tasks.map((t) =>
+            t.id === taskId
+              ? { ...t, steps: (t.steps ?? []).map((st) => st.id === stepId ? { ...st, ...updates } : st) }
+              : t
+          ),
+        })),
+
+      // 任务结束时将所有 running 步骤置为 done
+      finalizeTaskSteps: (taskId) =>
+        set((s) => ({
+          tasks: s.tasks.map((t) =>
+            t.id === taskId
+              ? { ...t, steps: (t.steps ?? []).map((st) => st.status === 'running' ? { ...st, status: 'done' as const, endTime: Date.now() } : st) }
+              : t
+          ),
         })),
 
       setActiveChat: (target) => set({ activeChat: target }),

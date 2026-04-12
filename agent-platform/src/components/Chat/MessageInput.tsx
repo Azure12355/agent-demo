@@ -48,15 +48,16 @@ export default function MessageInput({ mode, forceCompact }: { mode: 'group' | s
   const handleSend = useCallback(() => {
     const content = text.trim()
     if (!content) return
-    const userMsg: Message = { id: crypto.randomUUID(), agentId: 'user', content, timestamp: Date.now(), type: 'text' }
+    const msgId = crypto.randomUUID()
+    const userMsg: Message = { id: msgId, agentId: 'user', content, timestamp: Date.now(), type: 'text' }
     if (mode === 'group') {
       addGroupMessage(userMsg)
       const atMatch = content.match(/@(\S+)/)
       const target = atMatch ? agents.find((a) => a.name === atMatch[1])?.id : undefined
-      agentManager.broadcast(content, target)
+      agentManager.broadcast(content, target, msgId)
     } else {
       addPrivateMessage(mode, userMsg)
-      agentManager.sendToAgent(mode, content)
+      agentManager.sendToAgent(mode, content, msgId)
     }
     setText('')
     setAtSuggest([])

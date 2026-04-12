@@ -9,10 +9,73 @@
  */
 
 import { useAgentStore } from '../store/agentStore'
-import type { Agent, Task } from '../types'
+import type { Agent, Task, TaskStep } from '../types'
 
 const RECONNECT_BASE = 2000
 const RECONNECT_MAX = 30000
+
+// ─── 工具名称 → 中文描述映射表 ─────────────────────────────────────────────
+
+const TOOL_LABEL: Record<string, string> = {
+  // 浏览器 / 网络
+  browser_navigate:        '打开网页',
+  browser_click:           '点击元素',
+  browser_fill:            '填写表单',
+  browser_screenshot:      '截取页面',
+  browser_read:            '读取页面内容',
+  browser_scroll:          '滚动页面',
+  browser_wait:            '等待加载',
+  browser_back:            '返回上一页',
+  browser_forward:         '前进',
+  web_search:              '搜索网络',
+  fetch_url:               '获取网页',
+  http_request:            '发起网络请求',
+  // 文件 / 文档
+  read_file:               '读取文件',
+  write_file:              '写入文件',
+  create_file:             '创建文件',
+  delete_file:             '删除文件',
+  list_files:              '列出文件',
+  search_files:            '搜索文件',
+  edit_file:               '编辑文件',
+  // 代码执行
+  execute_code:            '执行代码',
+  run_command:             '运行命令',
+  bash:                    '执行终端命令',
+  python:                  '执行 Python',
+  javascript:              '执行 JavaScript',
+  // 数据 / 分析
+  analyze_data:            '分析数据',
+  process_image:           '处理图片',
+  ocr:                     '识别文字',
+  summarize:               '生成摘要',
+  translate:               '翻译内容',
+  // 系统 / 工具
+  get_time:                '获取时间',
+  get_weather:             '查询天气',
+  send_message:            '发送消息',
+  send_email:              '发送邮件',
+  calendar_event:          '日历事件',
+  // 记忆 / 知识
+  memory_search:           '搜索记忆',
+  memory_store:            '存储记忆',
+  knowledge_search:        '知识库检索',
+  // Agent 协作
+  spawn_agent:             '启动子 Agent',
+  call_agent:              '调用 Agent',
+  delegate_task:           '委派任务',
+}
+
+function getToolLabel(toolName: string): string {
+  // 精确匹配
+  if (TOOL_LABEL[toolName]) return TOOL_LABEL[toolName]
+  // 前缀模糊匹配
+  for (const [key, label] of Object.entries(TOOL_LABEL)) {
+    if (toolName.startsWith(key) || key.startsWith(toolName)) return label
+  }
+  // fallback：把下划线转空格，首字母大写
+  return toolName.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase())
+}
 
 // chat event 的 message 字段可能是字符串或 content block 数组
 function extractTextFromMessage(msg: unknown): string {
@@ -86,8 +149,10 @@ interface ConnState {
   streamingContent: string
   lastUserMessage: string
   pendingPrivateAgentId: string | null
+  currentTaskId: string | null     // 当前正在执行的任务 ID
   retryCount: number
   retryTimer: ReturnType<typeof setTimeout> | null
+  workingTimer: ReturnType<typeof setTimeout> | null
 }
 
 class AgentConnectionManager {
@@ -110,30 +175,31 @@ class AgentConnectionManager {
       c.ws.onclose = null
       c.ws.close()
       if (c.retryTimer) clearTimeout(c.retryTimer)
+      if (c.workingTimer) clearTimeout(c.workingTimer)
       this.conns.delete(agentId)
     }
     useAgentStore.getState().updateAgentStatus(agentId, 'offline')
   }
 
   /** 群聊广播 */
-  broadcast(content: string, targetAgentId?: string) {
+  broadcast(content: string, targetAgentId?: string, messageId?: string) {
     const agentId = targetAgentId ?? this._firstOnlineAgentId()
     if (!agentId) return
     const c = this.conns.get(agentId)
     if (c) {
       c.lastUserMessage = content
       c.pendingPrivateAgentId = null
-      this._sendChatMessage(c, content)
+      this._sendChatMessage(c, content, undefined, messageId)
     }
   }
 
   /** 私聊 */
-  sendToAgent(agentId: string, content: string): boolean {
+  sendToAgent(agentId: string, content: string, messageId?: string): boolean {
     const c = this.conns.get(agentId) ?? this._firstConn()
     if (!c) return false
     c.lastUserMessage = content
     c.pendingPrivateAgentId = agentId
-    return this._sendChatMessage(c, content, `agent:main:private-${agentId}`)
+    return this._sendChatMessage(c, content, `agent:main:private-${agentId}`, messageId)
   }
 
   // ─── 内部实现 ──────────────────────────────────────────────────────────
@@ -181,8 +247,10 @@ class AgentConnectionManager {
       streamingContent: '',
       lastUserMessage: '',
       pendingPrivateAgentId: null,
+      currentTaskId: null,
       retryCount: 0,
       retryTimer: null,
+      workingTimer: null,
     }
     this.conns.set(agentId, conn)
 
@@ -313,7 +381,7 @@ class AgentConnectionManager {
             const msgId = crypto.randomUUID()
             conn.streamingId = msgId
             conn.streamingContent = text
-            addMessage({ id: msgId, agentId, content: text, timestamp: Date.now(), type: 'text', streaming: true, replyToContent: conn.lastUserMessage || undefined })
+            addMessage({ id: msgId, agentId, content: text, timestamp: Date.now(), type: 'text', streaming: true, replyToContent: conn.lastUserMessage || undefined, taskId: conn.currentTaskId ?? undefined })
           } else {
             conn.streamingContent = text
             updateStreaming(conn.streamingId, text)
@@ -326,6 +394,12 @@ class AgentConnectionManager {
         if (conn.streamingId) { finalizeStreaming(conn.streamingId); conn.streamingId = null; conn.streamingContent = '' }
         store.finalizeAllStreaming()
         store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
+        this._clearWorkingTimer(conn)
+        if (conn.currentTaskId) {
+          store.finalizeTaskSteps(conn.currentTaskId)
+          store.updateTask(conn.currentTaskId, { status: state === 'error' ? 'failed' : 'done', endTime: Date.now() })
+          conn.currentTaskId = null
+        }
         return
       }
       return
@@ -344,6 +418,18 @@ class AgentConnectionManager {
         }
         store.finalizeAllStreaming()
         store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
+        this._clearWorkingTimer(conn)
+        if (conn.currentTaskId) {
+          store.finalizeTaskSteps(conn.currentTaskId)
+          store.updateTask(conn.currentTaskId, { status: 'done', endTime: Date.now() })
+          conn.currentTaskId = null
+        }
+        return
+      }
+      if (stream === 'lifecycle' && phase === 'start') {
+        if (conn.currentTaskId) {
+          store.updateTask(conn.currentTaskId, { status: 'running' })
+        }
         return
       }
       if (stream === 'assistant') {
@@ -354,7 +440,8 @@ class AgentConnectionManager {
             const msgId = crypto.randomUUID()
             conn.streamingId = msgId
             conn.streamingContent = text
-            addMessage({ id: msgId, agentId, content: text, timestamp: Date.now(), type: 'text', streaming: true, replyToContent: conn.lastUserMessage || undefined })
+            // 关联 taskId 到回复消息
+            addMessage({ id: msgId, agentId, content: text, timestamp: Date.now(), type: 'text', streaming: true, replyToContent: conn.lastUserMessage || undefined, taskId: conn.currentTaskId ?? undefined })
           } else {
             conn.streamingContent = text
             updateStreaming(conn.streamingId, text)
@@ -369,9 +456,13 @@ class AgentConnectionManager {
     if (event === 'session.tool' || event === 'agent.tool') {
       const toolName = (pl?.toolName ?? pl?.name ?? 'tool') as string
       const toolId = (pl?.toolUseId ?? crypto.randomUUID()) as string
-      const task: Task = { id: toolId, agentId, name: toolName, status: 'running', startTime: Date.now() }
-      store.addTask(task)
-      store.updateAgentStatus(agentId, 'working', { currentTask: toolName })
+      const label = getToolLabel(toolName)
+      // 更新当前任务的步骤
+      if (conn.currentTaskId) {
+        const step: TaskStep = { id: toolId, toolName, label, status: 'running', startTime: Date.now() }
+        store.addTaskStep(conn.currentTaskId, step)
+      }
+      store.updateAgentStatus(agentId, 'working', { currentTask: label })
       return
     }
 
@@ -380,9 +471,44 @@ class AgentConnectionManager {
     }
   }
 
-  private _sendChatMessage(conn: ConnState, content: string, sessionKey?: string): boolean {
+  private _clearWorkingTimer(conn: ConnState) {
+    if (conn.workingTimer) { clearTimeout(conn.workingTimer); conn.workingTimer = null }
+  }
+
+  private _sendChatMessage(conn: ConnState, content: string, sessionKey?: string, userMessageId?: string): boolean {
     if (conn.ws.readyState !== WebSocket.OPEN) return false
     store_updateWorking(conn.agentId)
+    this._clearWorkingTimer(conn)
+
+    // 创建新任务
+    const store = useAgentStore.getState()
+    const taskId = crypto.randomUUID()
+    conn.currentTaskId = taskId
+    const task: import('../types').Task = {
+      id: taskId,
+      agentId: conn.agentId,
+      title: content.slice(0, 60) + (content.length > 60 ? '…' : ''),
+      status: 'pending',
+      steps: [],
+      startTime: Date.now(),
+      messageId: userMessageId,
+    }
+    store.addTask(task)
+
+    // 30 秒无响应自动恢复 online
+    conn.workingTimer = setTimeout(() => {
+      store.finalizeAllStreaming()
+      store.updateAgentStatus(conn.agentId, 'online', { currentTask: undefined })
+      if (conn.currentTaskId) {
+        store.finalizeTaskSteps(conn.currentTaskId)
+        store.updateTask(conn.currentTaskId, { status: 'failed', endTime: Date.now() })
+        conn.currentTaskId = null
+      }
+      conn.streamingId = null
+      conn.streamingContent = ''
+      console.warn(`[OpenClaw:${conn.agentId}] working timeout, auto-reset to online`)
+    }, 30000)
+
     this._sendFrame(conn, {
       type: 'req',
       id: crypto.randomUUID(),
@@ -390,7 +516,7 @@ class AgentConnectionManager {
       params: {
         message: content,
         sessionKey: sessionKey ?? conn.sessionKey,
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: taskId,
         deliver: false,
       },
     })

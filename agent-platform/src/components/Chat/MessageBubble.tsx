@@ -1,17 +1,13 @@
+import { useState, useMemo } from 'react'
 import { useAgentStore } from '../../store/agentStore'
 import type { Message } from '../../types'
-import { ThumbsUp, ThumbsDown, RefreshCw, Volume2, Copy } from 'lucide-react'
+import { ThumbsUp, ThumbsDown, RefreshCw, Volume2, Copy, ChevronDown, ChevronUp, CheckCircle, Loader, AlertCircle } from 'lucide-react'
 import { marked } from 'marked'
-import { useMemo } from 'react'
 
 marked.setOptions({ breaks: true })
 
 function renderMarkdown(content: string): string {
-  try {
-    return marked.parse(content) as string
-  } catch {
-    return content
-  }
+  try { return marked.parse(content) as string } catch { return content }
 }
 
 const STATUS_COLOR: Record<string, string> = {
@@ -21,12 +17,36 @@ const STATUS_LABEL: Record<string, string> = {
   online: '在线空闲', working: '回复中', connecting: '连接中', offline: '离线', error: '错误',
 }
 
+// 工具步骤图标
+function StepIcon({ status, toolName }: { status: string; toolName: string }) {
+  const size = 12
+  if (status === 'running') return <Loader size={size} color="#FF8C00" style={{ animation: 'spin 1s linear infinite', flexShrink: 0 }} />
+  if (status === 'error') return <AlertCircle size={size} color="#E23D2D" style={{ flexShrink: 0 }} />
+  // done — 根据工具类型选 emoji
+  const name = toolName.toLowerCase()
+  let emoji = '✓'
+  if (name.includes('browser') || name.includes('web') || name.includes('fetch') || name.includes('http')) emoji = '🌐'
+  else if (name.includes('file') || name.includes('read') || name.includes('write')) emoji = '📄'
+  else if (name.includes('search') || name.includes('memory')) emoji = '🔍'
+  else if (name.includes('code') || name.includes('bash') || name.includes('python') || name.includes('run')) emoji = '⚙️'
+  else if (name.includes('image') || name.includes('ocr') || name.includes('screenshot')) emoji = '🖼️'
+  else if (name.includes('agent') || name.includes('spawn') || name.includes('delegate')) emoji = '🤖'
+  return <span style={{ fontSize: '12px', lineHeight: 1, flexShrink: 0 }}>{emoji}</span>
+}
+
 export default function MessageBubble({ msg }: { msg: Message }) {
   const agents = useAgentStore((s) => s.agents)
+  const tasks = useAgentStore((s) => s.tasks)
+  const [stepsOpen, setStepsOpen] = useState(true)
+
   const isUser = msg.agentId === 'user'
   const isSystem = msg.agentId === 'system'
   const agent = agents.find((a) => a.id === msg.agentId)
   const html = useMemo(() => renderMarkdown(msg.content), [msg.content])
+
+  // 关联的任务
+  const task = msg.taskId ? tasks.find((t) => t.id === msg.taskId) : null
+  const steps = task?.steps ?? []
 
   if (isSystem) {
     return (
@@ -53,6 +73,9 @@ export default function MessageBubble({ msg }: { msg: Message }) {
   // Agent message
   const statusColor = STATUS_COLOR[agent?.status ?? 'offline']
   const statusLabel = STATUS_LABEL[agent?.status ?? 'offline']
+  const hasSteps = steps.length > 0
+  const runningStep = steps.find((s) => s.status === 'running')
+  const taskDone = task?.status === 'done' || task?.status === 'failed'
 
   return (
     <div style={{ padding: '6px 0 14px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
@@ -67,8 +90,7 @@ export default function MessageBubble({ msg }: { msg: Message }) {
           <span style={{
             position: 'absolute', bottom: '0', right: '0',
             width: '10px', height: '10px', borderRadius: '50%',
-            backgroundColor: statusColor,
-            border: '2px solid #FFFFFF',
+            backgroundColor: statusColor, border: '2px solid #FFFFFF',
           }} />
         </div>
       </div>
@@ -86,7 +108,6 @@ export default function MessageBubble({ msg }: { msg: Message }) {
               padding: '1px 6px', borderRadius: '4px', fontWeight: 500,
             }}>调度</span>
           )}
-          {/* 状态 badge：仅在 streaming 时显示"回复中"，否则不显示 working */}
           {msg.streaming ? (
             <span style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: '#FF5A2D' }}>
               <span style={{
@@ -103,27 +124,100 @@ export default function MessageBubble({ msg }: { msg: Message }) {
           </span>
         </div>
 
-        {/* Quote bubble (Telegram-style) */}
+        {/* Quote bubble */}
         {msg.replyToContent && (
           <div style={{
-            borderLeft: '3px solid #FF5A2D',
-            backgroundColor: 'rgba(255,90,45,0.05)',
-            borderRadius: '0 8px 8px 0',
-            padding: '5px 10px',
-            marginBottom: '8px',
-            fontSize: '12px',
-            color: '#999',
-            maxWidth: '100%',
-            overflow: 'hidden',
-            whiteSpace: 'nowrap',
-            textOverflow: 'ellipsis',
+            borderLeft: '3px solid #FF5A2D', backgroundColor: 'rgba(255,90,45,0.05)',
+            borderRadius: '0 8px 8px 0', padding: '5px 10px', marginBottom: '8px',
+            fontSize: '12px', color: '#999', maxWidth: '100%',
+            overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
           }}>
             <span style={{ color: '#FF5A2D', fontWeight: 500, marginRight: '4px' }}>你：</span>
             {msg.replyToContent}
           </div>
         )}
 
-        {/* Message content (Markdown) */}
+        {/* ─── 任务步骤 inline 展示 ─────────────────────────────── */}
+        {(hasSteps || (msg.streaming && task?.status === 'running')) && (
+          <div style={{
+            backgroundColor: '#FAFAFA', border: '1px solid #EFEFEF',
+            borderRadius: '10px', marginBottom: '10px', overflow: 'hidden',
+          }}>
+            {/* 步骤头 */}
+            <button
+              onClick={() => setStepsOpen((o) => !o)}
+              style={{
+                width: '100%', display: 'flex', alignItems: 'center', gap: '8px',
+                padding: '8px 12px', border: 'none', background: 'transparent',
+                cursor: 'pointer', textAlign: 'left',
+              }}
+            >
+              {/* 总状态图标 */}
+              {taskDone ? (
+                <CheckCircle size={13} color="#2FBF71" style={{ flexShrink: 0 }} />
+              ) : (
+                <Loader size={13} color="#FF8C00" style={{ animation: 'spin 1s linear infinite', flexShrink: 0 }} />
+              )}
+              <span style={{ fontSize: '12px', color: '#888', flex: 1 }}>
+                {taskDone
+                  ? `已完成 ${steps.length} 个步骤`
+                  : runningStep
+                    ? runningStep.label
+                    : `执行中… (${steps.length} 步)`}
+              </span>
+              {hasSteps && (
+                stepsOpen
+                  ? <ChevronUp size={12} color="#CCC" style={{ flexShrink: 0 }} />
+                  : <ChevronDown size={12} color="#CCC" style={{ flexShrink: 0 }} />
+              )}
+            </button>
+
+            {/* 步骤列表 */}
+            {stepsOpen && hasSteps && (
+              <div style={{ borderTop: '1px solid #EFEFEF', padding: '6px 0' }}>
+                {steps.map((step, i) => (
+                  <div
+                    key={step.id}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: '8px',
+                      padding: '5px 12px',
+                      backgroundColor: step.status === 'running' ? 'rgba(255,140,0,0.04)' : 'transparent',
+                    }}
+                  >
+                    {/* 连线 */}
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flexShrink: 0, width: '16px' }}>
+                      <StepIcon status={step.status} toolName={step.toolName} />
+                      {i < steps.length - 1 && (
+                        <div style={{ width: '1px', height: '12px', backgroundColor: '#E8E8E8', marginTop: '3px' }} />
+                      )}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{
+                        fontSize: '12px',
+                        color: step.status === 'running' ? '#FF8C00' : step.status === 'error' ? '#E23D2D' : '#666',
+                        fontWeight: step.status === 'running' ? 500 : 400,
+                      }}>
+                        {step.label}
+                      </span>
+                    </div>
+                    {step.endTime && step.status === 'done' && (
+                      <span style={{ fontSize: '10px', color: '#CCC', flexShrink: 0 }}>
+                        {((step.endTime - step.startTime) / 1000).toFixed(1)}s
+                      </span>
+                    )}
+                    {step.status === 'running' && (
+                      <span style={{ fontSize: '10px', color: '#FF8C00', flexShrink: 0, animation: 'pulse 1s infinite' }}>
+                        进行中
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Message content */}
         <div
           className="md-content"
           style={{ fontSize: '14px', lineHeight: '1.8', color: '#1A1A1A', wordBreak: 'break-word' }}
