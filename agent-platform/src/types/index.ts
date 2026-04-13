@@ -49,8 +49,15 @@ export interface Task {
   steps: TaskStep[]
   startTime: number
   endTime?: number
+  rawLogs?: RawLogEntry[]   // 内存 only，不持久化
   messageId?: string      // 关联的 streaming message id
   // 旧字段兼容
   name?: string
   progress?: number
+}
+
+export interface RawLogEntry {
+  timestamp: number
+  eventType: string   // e.g. "agent", "session.tool", "chat"
+  raw: string         // JSON.stringify(payload)
 }
