@@ -96,9 +96,12 @@ export function buildSummaryForDispatcher(
   dispatcher?: Agent,
   allAgents?: Agent[],
 ): string {
-  // 当前轮次结果
+  // 当前轮次结果（reply 超长时截断，避免 WS/API 消息过大）
+  const truncateReply = (reply: string, max = 2000) =>
+    reply.length > max ? reply.slice(0, max) + `\n…（已截断，原始长度 ${reply.length} 字符）` : reply
+
   const currentParts = currentRoundWorkers.map(w =>
-    `--- 来自「${w.agentName}」---\n子任务：${w.instruction}\n${w.reply}`
+    `--- 来自「${w.agentName}」---\n子任务：${w.instruction.slice(0, 100)}\n${truncateReply(w.reply)}`
   ).join('\n\n')
 
   // 历史轮次摘要（不含当前轮）

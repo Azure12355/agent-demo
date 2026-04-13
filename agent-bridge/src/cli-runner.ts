@@ -36,13 +36,18 @@ export function detectCLI(name: string): boolean {
 async function* streamProcess(
   cmd: string,
   args: string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv },
+  opts: { cwd: string; env: NodeJS.ProcessEnv; stdin?: string },
 ): AsyncGenerator<string> {
   const proc = spawn(cmd, args, {
     cwd: opts.cwd,
     env: opts.env,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
+
+  // 通过 stdin 传消息（支持超长内容，绕过命令行参数长度限制）
+  if (opts.stdin !== undefined) {
+    proc.stdin.end(opts.stdin, 'utf8')
+  }
 
   const chunks: string[] = []
   const resolvers: Array<(v: IteratorResult<string>) => void> = []
@@ -107,18 +112,18 @@ export async function* runClaudeCode(
     args.push('--resume', existingSession)
   }
 
-  // message 作为最后一个位置参数
-  args.push(message)
+  // 不再把 message 作为命令行参数（避免超长消息被截断），改用 stdin 传入
+  // args.push(message)  ← 已废弃
 
   let buffer = ''
   let sessionCaptured = false
   let totalChunks = 0
 
-  console.log(`[runClaudeCode] agentId=${agentId} args=${JSON.stringify(args)} cwd=${cwd}`)
+  console.log(`[runClaudeCode] agentId=${agentId} msgLen=${message.length} session=${existingSession ?? 'new'} cwd=${cwd}`)
 
   for await (const chunk of streamProcess(
     'claude', args,
-    { cwd: cwd || process.cwd(), env: { ...process.env, PATH: FULL_PATH } },
+    { cwd: cwd || process.cwd(), env: { ...process.env, PATH: FULL_PATH }, stdin: message },
   )) {
     totalChunks++
     console.log(`[runClaudeCode] chunk#${totalChunks}(${chunk.length}):`, JSON.stringify(chunk.slice(0, 200)))
