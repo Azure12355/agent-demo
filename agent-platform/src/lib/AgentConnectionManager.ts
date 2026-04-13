@@ -403,6 +403,7 @@ class AgentConnectionManager {
 
     const summaryMsg = buildSummaryForDispatcher(
       currentRoundWorkers, completedResults, roundIndex, originalUserMessage, maxRoundsReached,
+      dispatcher, agents,
     )
     dStore.setAwaitingDispatcherSummary(true)
     store.addGroupMessage({

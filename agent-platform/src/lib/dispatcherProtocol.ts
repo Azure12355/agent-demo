@@ -43,7 +43,9 @@ export function buildDispatcherMessage(
   return `[系统上下文]
 你是协作平台的中心调度 Agent，名字是「${dispatcher.name}」。
 
-平台中的其他 Agent：
+⚠️ 重要：以下花名册是本次消息注入的最新状态，请忽略历史会话中的旧花名册，严格以此为准。
+
+当前在线 Agent 花名册（共 ${allAgents.filter(a => a.id !== dispatcher.id).length} 人）：
 ${roster}
 
 协作规范（重要）：
@@ -83,6 +85,7 @@ ${userContent}`
 /**
  * 构建汇总消息发给 Dispatcher（ReAct 循环模式）
  * 把本轮 worker 结果 + 所有历史轮次已完成工作一起注入，让 Dispatcher 做出下一步决策
+ * 每轮都重新注入最新花名册，确保 Dispatcher 感知 Agent 增删变化
  */
 export function buildSummaryForDispatcher(
   currentRoundWorkers: { agentName: string; instruction: string; reply: string }[],
@@ -90,6 +93,8 @@ export function buildSummaryForDispatcher(
   roundIndex: number,
   originalUserMessage: string,
   maxRoundsReached: boolean,
+  dispatcher?: Agent,
+  allAgents?: Agent[],
 ): string {
   // 当前轮次结果
   const currentParts = currentRoundWorkers.map(w =>
@@ -117,19 +122,24 @@ export function buildSummaryForDispatcher(
     historySection = `\n\n[历史已完成工作]\n${roundSummaries}`
   }
 
+  // 重新注入最新花名册（覆盖历史会话中的旧信息）
+  const rosterSection = (dispatcher && allAgents)
+    ? `\n\n[当前在线 Agent 花名册（最新，以此为准，忽略历史会话中的旧花名册）]\n${formatAgentRoster(allAgents, dispatcher.id)}`
+    : ''
+
   const limitWarning = maxRoundsReached
     ? '\n\n⚠️ 已达到最大轮次限制，请直接给用户最终回复（不要再派发任务）。'
     : ''
 
   return `[第 ${roundIndex} 轮 Worker 全部完成]
-原始用户需求：${originalUserMessage}${historySection}
+原始用户需求：${originalUserMessage}${historySection}${rosterSection}
 
 [本轮结果]
 ${currentParts}${limitWarning}
 
 请评估以上结果：
 - 任务完全完成 → 直接给用户最终回复
-- 需要继续工作 → 用 @mention 派发下一步任务`
+- 需要继续工作 → 用 @mention 派发下一步任务（只能 @花名册中存在的 Agent）`
 }
 
 /** 构建发给 Worker 的任务消息（支持注入前序结果） */
