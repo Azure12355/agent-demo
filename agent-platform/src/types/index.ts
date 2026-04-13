@@ -1,17 +1,26 @@
 export type AgentStatus = 'connecting' | 'online' | 'working' | 'offline' | 'error'
+export type AgentType = 'openclaw' | 'openai' | 'claude-code' | 'codex'
+
+export interface AgentConfig {
+  model?: string   // openai：模型名称
+  apiKey?: string  // openai：API Key
+  cwd?: string     // claude-code / codex：CLI 工作目录
+}
 
 export interface Agent {
   id: string
   name: string
-  endpoint: string
-  token: string
+  agentType: AgentType   // 接入类型，默认 openclaw
+  endpoint: string       // OpenClaw: ws://host:port  |  OpenAI: http://host:port
+  token: string          // OpenClaw auth token（OpenAI 类型不使用）
   status: AgentStatus
   currentTask?: string
   progress?: number
   isDispatcher: boolean
   avatarSeed?: string
-  themeColor?: string  // 每个 Agent 的主题色
-  description?: string // 能力描述，用于注入花名册 prompt
+  themeColor?: string
+  description?: string
+  config?: AgentConfig   // OpenAI 类型专用配置
 }
 
 export interface Message {

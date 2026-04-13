@@ -48,19 +48,16 @@ ${roster}
 
 协作规范（重要）：
 1. 分析用户任务，判断是否需要其他 Agent 协助
-2. 如需委派，使用以下格式：
+2. 如需委派，使用以下格式（@后必须填写 Agent 的完整名字，与上方花名册一致）：
 
    ■ 串行执行（后者依赖前者结果，按顺序执行）：
      @小灵 [具体指令A] >> @小蓝 [具体指令B]
-     系统会先执行小灵的任务，完成后将结果传给小蓝，小蓝基于此继续工作
 
    ■ 并行执行（任务相互独立，同时执行，效率更高）：
      @小灵 [具体指令A] && @小蓝 [具体指令B]
-     系统会同时启动两个任务，全部完成后汇总结果
 
-   ■ 混合编排（先并行后串行，或先串行后并行）：
+   ■ 混合编排：
      @小灵 [指令A] && @小蓝 [指令B] >> @小强 [基于A和B的结果做C]
-     系统会先并行执行小灵和小蓝，全部完成后把两者结果传给小强
 
 3. 判断原则：
    - 任务B需要任务A的输出 → 用 >> 串行
@@ -205,25 +202,42 @@ export function extractDispatchStages(
 
   const stages: DispatchStage[] = []
 
-  // 按 >> 切割串行阶段（允许前后空格）
+  // 按 >> 切割串行阶段
   const stageTexts = content.split(/\s*>>\s*/)
 
+  // 按名字长度降序排，避免短名字提前匹配（如"小灵"先于"小灵光"）
+  const sortedAgents = [...agents].sort((a, b) => b.name.length - a.name.length)
+
   for (const stageText of stageTexts) {
-    // 每个阶段内按 && 切割并行 worker
-    // 先找出所有 @name [instruction] 片段，再按 && 分组
     const parallelTexts = stageText.split(/\s*&&\s*/)
     const workers: MentionWorker[] = []
 
     for (const chunk of parallelTexts) {
-      // 从 chunk 中提取第一个 @mention
-      const match = chunk.match(/@([\u4e00-\u9fa5\w-]+)\s+(\[.+?\]|[^@>>&&]+)/s)
-      if (!match) continue
-      const name = match[1].trim()
-      // 去掉可选的方括号包裹
-      const instruction = match[2].replace(/^\[|\]$/g, '').trim()
-      const agent = agents.find(a => a.name === name)
-      if (agent && instruction) {
-        workers.push({ agent, instruction })
+      // 先尝试用已知 agent 名字精确匹配（支持名字中含空格）
+      let matched = false
+      for (const agent of sortedAgents) {
+        // 转义名字中的特殊正则字符
+        const escapedName = agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const re = new RegExp(`@${escapedName}\\s+(\\[.+?\\]|[^@]+)`, 's')
+        const m = chunk.match(re)
+        if (m) {
+          const instruction = m[1].replace(/^\[|\]$/g, '').trim()
+          if (instruction) {
+            workers.push({ agent, instruction })
+            matched = true
+            break
+          }
+        }
+      }
+      // fallback：宽松正则（名字不含空格的情况）
+      if (!matched) {
+        const m = chunk.match(/@([\u4e00-\u9fa5\w-]+)\s+(\[.+?\]|[^@>>&&]+)/s)
+        if (m) {
+          const name = m[1].trim()
+          const instruction = m[2].replace(/^\[|\]$/g, '').trim()
+          const agent = agents.find(a => a.name === name)
+          if (agent && instruction) workers.push({ agent, instruction })
+        }
       }
     }
 

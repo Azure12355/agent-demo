@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useAgentStore } from '../store/agentStore'
 import { agentManager } from '../lib/AgentConnectionManager'
-import { Trash2, RefreshCw, CheckCircle, XCircle, Loader, Wifi, WifiOff, Plus, Monitor, Globe } from 'lucide-react'
+import type { AgentType } from '../types'
+import { Trash2, RefreshCw, CheckCircle, XCircle, Loader, Wifi, WifiOff, Plus, Monitor, Globe, Terminal } from 'lucide-react'
 
 const STATUS_COLOR: Record<string, string> = {
   connecting: '#FFB020', online: '#2FBF71', working: '#FF5A2D', offline: '#9CA3AF', error: '#E23D2D',
@@ -18,6 +19,7 @@ const LOCAL_PRESETS = [
   {
     key: 'lingg',
     name: '灵光',
+    agentType: 'openclaw' as AgentType,
     endpoint: 'ws://127.0.0.1:18789',
     token: 'd157c94cf980bc365fb80667ca4da0caafbec1ac06606808',
     description: '通用型调度 Agent，负责任务分析、拆解与协调，擅长综合各方结果输出最终答案',
@@ -29,6 +31,7 @@ const LOCAL_PRESETS = [
   {
     key: 'xiling',
     name: '小灵',
+    agentType: 'openclaw' as AgentType,
     endpoint: 'ws://127.0.0.1:18790',
     token: 'xilingtoken123456789abcdef0123456789abcdef',
     description: '代码生成与调试专家，擅长 Python、TypeScript，熟悉爬虫、数据处理、脚本自动化',
@@ -40,6 +43,7 @@ const LOCAL_PRESETS = [
   {
     key: 'xiaolan',
     name: '小蓝',
+    agentType: 'openclaw' as AgentType,
     endpoint: 'ws://127.0.0.1:18791',
     token: 'xiaolantoken123456789abcdef0123456789abcde',
     description: '通用助手 Agent，擅长文案写作、信息整理与知识问答，可协助完成各类综合任务',
@@ -198,6 +202,15 @@ function RemoteAgentCard({ agent, onReconnect, onRemove }: {
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '2px' }}>
           <span style={{ fontSize: '13px', fontWeight: 600, color: '#1A1A1A' }}>{agent.name}</span>
           <span style={{ fontSize: '11px', color: STATUS_COLOR[status] }}>{STATUS_LABEL[status] ?? status}</span>
+          {agent.agentType === 'openai' && (
+            <span style={{ fontSize: '10px', padding: '1px 5px', borderRadius: '4px', backgroundColor: '#EEF4FF', color: '#4F80E1', fontWeight: 500 }}>OpenAI</span>
+          )}
+          {agent.agentType === 'claude-code' && (
+            <span style={{ fontSize: '10px', padding: '1px 5px', borderRadius: '4px', backgroundColor: '#F5F0FF', color: '#7C3AED', fontWeight: 500 }}>Claude Code</span>
+          )}
+          {agent.agentType === 'codex' && (
+            <span style={{ fontSize: '10px', padding: '1px 5px', borderRadius: '4px', backgroundColor: '#ECFDF5', color: '#059669', fontWeight: 500 }}>Codex</span>
+          )}
         </div>
         <div style={{ fontSize: '11px', color: '#BBBBBB', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {agent.endpoint}
@@ -228,23 +241,39 @@ function RemoteAgentCard({ agent, onReconnect, onRemove }: {
 // ── 主页面 ────────────────────────────────────────────────────────────────────
 export default function ConnectPage() {
   const { agents, addAgent, removeAgent } = useAgentStore()
-  const [form, setForm] = useState({ name: '', endpoint: 'ws://172.20.10.4:18790', token: 'd157c94cf980bc365fb80667ca4da0caafbec1ac06606808', description: '' })
+  const [agentType, setAgentType] = useState<AgentType>('openclaw')
+  const [form, setForm] = useState({
+    name: '', description: '',
+    // OpenClaw 字段
+    endpoint: 'ws://172.20.10.4:18790',
+    token: 'd157c94cf980bc365fb80667ca4da0caafbec1ac06606808',
+    // OpenAI 字段
+    baseUrl: 'http://localhost:11434',
+    model: 'deepseek-r1:7b',
+    apiKey: '',
+    // Claude Code / Codex 字段
+    bridgeUrl: 'http://localhost:3001',
+    cwd: '',
+  })
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<'ok' | 'fail' | null>(null)
 
   const localPresetEndpoints = LOCAL_PRESETS.map(p => p.endpoint)
   const remoteAgents = agents.filter(a => !localPresetEndpoints.includes(a.endpoint))
 
+  const setF = (patch: Partial<typeof form>) => {
+    setForm(f => ({ ...f, ...patch }))
+    setTestResult(null)
+  }
+
   // 连接 / 断开本地预设
   const handleConnectPreset = (preset: typeof LOCAL_PRESETS[0]) => {
     const existing = agents.find(a => a.endpoint === preset.endpoint)
-    if (existing) {
-      agentManager.connect(existing)
-      return
-    }
+    if (existing) { agentManager.connect(existing); return }
     const agent = {
       id: crypto.randomUUID(),
       name: preset.name,
+      agentType: preset.agentType,
       endpoint: preset.endpoint,
       token: preset.token,
       description: preset.description,
@@ -258,23 +287,34 @@ export default function ConnectPage() {
 
   const handleDisconnectPreset = (preset: typeof LOCAL_PRESETS[0]) => {
     const existing = agents.find(a => a.endpoint === preset.endpoint)
-    if (existing) {
-      agentManager.disconnect(existing.id)
-      removeAgent(existing.id)
-    }
+    if (existing) { agentManager.disconnect(existing.id); removeAgent(existing.id) }
   }
 
-  // 测试远程连接
+  // 测试连接（根据类型分别处理）
   const handleTest = async () => {
     setTesting(true)
     setTestResult(null)
     try {
-      await new Promise<void>((resolve, reject) => {
-        const ws = new WebSocket(form.endpoint)
-        const timer = setTimeout(() => { ws.close(); reject() }, 5000)
-        ws.onopen = () => { clearTimeout(timer); ws.close(); resolve() }
-        ws.onerror = () => { clearTimeout(timer); reject() }
-      })
+      if (agentType === 'openclaw') {
+        await new Promise<void>((resolve, reject) => {
+          const ws = new WebSocket(form.endpoint)
+          const timer = setTimeout(() => { ws.close(); reject() }, 5000)
+          ws.onopen = () => { clearTimeout(timer); ws.close(); resolve() }
+          ws.onerror = () => { clearTimeout(timer); reject() }
+        })
+      } else if (agentType === 'claude-code' || agentType === 'codex') {
+        const res = await fetch(`${form.bridgeUrl.replace(/\/$/, '')}/v1/models`, {
+          signal: AbortSignal.timeout(5000),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      } else {
+        // OpenAI 兼容：GET /v1/models
+        const res = await fetch(`${form.baseUrl.replace(/\/$/, '')}/v1/models`, {
+          headers: form.apiKey ? { 'Authorization': `Bearer ${form.apiKey}` } : {},
+          signal: AbortSignal.timeout(5000),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      }
       setTestResult('ok')
     } catch {
       setTestResult('fail')
@@ -284,19 +324,28 @@ export default function ConnectPage() {
 
   // 添加远程 Agent
   const handleAdd = () => {
-    if (!form.name || !form.endpoint) return
+    const isCLI = agentType === 'claude-code' || agentType === 'codex'
+    const isOpenAI = agentType === 'openai'
+    if (!form.name) return
+    if (!isCLI && !isOpenAI && !form.endpoint) return
+    if (isOpenAI && !form.baseUrl) return
+    if (isCLI && !form.bridgeUrl) return
+
     const agent = {
       id: crypto.randomUUID(),
       name: form.name,
-      endpoint: form.endpoint,
+      agentType,
+      endpoint: isCLI ? form.bridgeUrl.replace(/\/$/, '') : isOpenAI ? form.baseUrl.replace(/\/$/, '') : form.endpoint,
       token: form.token,
       description: form.description,
       isDispatcher: agents.length === 0,
       avatarSeed: form.name,
+      ...(isOpenAI ? { config: { model: form.model || 'gpt-3.5-turbo', apiKey: form.apiKey } } : {}),
+      ...(isCLI ? { config: { cwd: form.cwd } } : {}),
     }
     addAgent(agent)
     agentManager.connect({ ...agent, status: 'offline' })
-    setForm(f => ({ ...f, name: '', description: '' }))
+    setForm(f => ({ ...f, name: '', description: '', cwd: '' }))
     setTestResult(null)
   }
 
@@ -304,6 +353,17 @@ export default function ConnectPage() {
     agentManager.disconnect(id)
     removeAgent(id)
   }
+
+  const canAdd = form.name && (
+    agentType === 'openclaw' ? !!form.endpoint :
+    agentType === 'openai' ? !!form.baseUrl :
+    !!form.bridgeUrl
+  )
+  const canTest = (
+    agentType === 'openclaw' ? !!form.endpoint :
+    agentType === 'openai' ? !!form.baseUrl :
+    !!form.bridgeUrl
+  )
 
   return (
     <div style={{ height: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column', backgroundColor: '#F4F4F5' }}>
@@ -314,7 +374,7 @@ export default function ConnectPage() {
       }}>
         <h1 style={{ fontSize: '16px', fontWeight: 700, color: '#1A1A1A', margin: 0 }}>Agent 接入管理</h1>
         <p style={{ fontSize: '12px', color: '#AAAAAA', marginTop: '3px', marginBottom: 0 }}>
-          管理本地与局域网远程 OpenClaw Agent 的连接
+          管理本地与远程 Agent 的连接，支持 OpenClaw WS 和 OpenAI 兼容 HTTP 接口
         </p>
       </div>
 
@@ -405,36 +465,115 @@ export default function ConnectPage() {
                 <Plus size={12} /> 接入新 Agent
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+
+                {/* agentType 切换 */}
+                <div style={{ display: 'flex', gap: '4px', marginBottom: '2px', flexWrap: 'wrap' }}>
+                  {([
+                    { type: 'openclaw', label: '🦞 OpenClaw', color: '#FF5A2D' },
+                    { type: 'openai',   label: '🤖 OpenAI 兼容', color: '#4F80E1' },
+                    { type: 'claude-code', label: '🤖 Claude Code', color: '#7C3AED' },
+                    { type: 'codex',    label: '🧠 Codex', color: '#059669' },
+                  ] as { type: AgentType; label: string; color: string }[]).map(({ type: t, label, color }) => (
+                    <button key={t} onClick={() => { setAgentType(t); setTestResult(null) }} style={{
+                      padding: '5px 12px', borderRadius: '6px', fontSize: '11px', fontWeight: 500,
+                      border: agentType === t ? 'none' : '1px solid #E8E8E8',
+                      backgroundColor: agentType === t ? color : '#F5F5F5',
+                      color: agentType === t ? '#FFFFFF' : '#888',
+                      cursor: 'pointer', transition: 'all 0.15s',
+                    }}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
                 <input
                   style={inputStyle}
                   placeholder="Agent 名称"
                   value={form.name}
-                  onChange={(e) => setForm(f => ({ ...f, name: e.target.value }))}
+                  onChange={(e) => setF({ name: e.target.value })}
                   onFocus={(e) => { e.target.style.borderColor = '#FF5A2D'; e.target.style.backgroundColor = '#FFFFFF' }}
                   onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
                 />
-                <input
-                  style={{ ...inputStyle, fontFamily: 'monospace', fontSize: '12px' }}
-                  placeholder="ws://192.168.x.x:18789"
-                  value={form.endpoint}
-                  onChange={(e) => { setForm(f => ({ ...f, endpoint: e.target.value })); setTestResult(null) }}
-                  onFocus={(e) => { e.target.style.borderColor = '#FF5A2D'; e.target.style.backgroundColor = '#FFFFFF' }}
-                  onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
-                />
+
+                {agentType === 'openclaw' ? (
+                  <>
+                    <input
+                      style={{ ...inputStyle, fontFamily: 'monospace', fontSize: '12px' }}
+                      placeholder="ws://192.168.x.x:18789"
+                      value={form.endpoint}
+                      onChange={(e) => setF({ endpoint: e.target.value })}
+                      onFocus={(e) => { e.target.style.borderColor = '#FF5A2D'; e.target.style.backgroundColor = '#FFFFFF' }}
+                      onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
+                    />
+                    <input
+                      style={inputStyle}
+                      placeholder="Auth Token"
+                      type="password"
+                      value={form.token}
+                      onChange={(e) => setF({ token: e.target.value })}
+                      onFocus={(e) => { e.target.style.borderColor = '#FF5A2D'; e.target.style.backgroundColor = '#FFFFFF' }}
+                      onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
+                    />
+                  </>
+                ) : agentType === 'openai' ? (
+                  <>
+                    <input
+                      style={{ ...inputStyle, fontFamily: 'monospace', fontSize: '12px' }}
+                      placeholder="API Base URL（如 http://localhost:11434）"
+                      value={form.baseUrl}
+                      onChange={(e) => setF({ baseUrl: e.target.value })}
+                      onFocus={(e) => { e.target.style.borderColor = '#4F80E1'; e.target.style.backgroundColor = '#FFFFFF' }}
+                      onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
+                    />
+                    <input
+                      style={{ ...inputStyle, fontFamily: 'monospace', fontSize: '12px' }}
+                      placeholder="模型名称（如 deepseek-r1:7b、gpt-4o）"
+                      value={form.model}
+                      onChange={(e) => setF({ model: e.target.value })}
+                      onFocus={(e) => { e.target.style.borderColor = '#4F80E1'; e.target.style.backgroundColor = '#FFFFFF' }}
+                      onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
+                    />
+                    <input
+                      style={inputStyle}
+                      placeholder="API Key（Ollama 本地可留空）"
+                      type="password"
+                      value={form.apiKey}
+                      onChange={(e) => setF({ apiKey: e.target.value })}
+                      onFocus={(e) => { e.target.style.borderColor = '#4F80E1'; e.target.style.backgroundColor = '#FFFFFF' }}
+                      onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
+                    />
+                  </>
+                ) : (
+                  /* claude-code / codex */
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 10px', borderRadius: '7px', backgroundColor: '#F5F0FF', border: '1px solid #DDD0FF', fontSize: '11px', color: '#7C3AED' }}>
+                      <Terminal size={11} />
+                      Bridge 服务器将在本机 spawn {agentType === 'claude-code' ? 'claude --print --output-format=stream-json' : 'codex exec'} 进程，每个 Agent 独立会话上下文
+                    </div>
+                    <input
+                      style={{ ...inputStyle, fontFamily: 'monospace', fontSize: '12px' }}
+                      placeholder="Bridge URL（如 http://localhost:3001）"
+                      value={form.bridgeUrl}
+                      onChange={(e) => setF({ bridgeUrl: e.target.value })}
+                      onFocus={(e) => { e.target.style.borderColor = '#7C3AED'; e.target.style.backgroundColor = '#FFFFFF' }}
+                      onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
+                    />
+                    <input
+                      style={{ ...inputStyle, fontFamily: 'monospace', fontSize: '12px' }}
+                      placeholder="工作目录（可选，如 /Users/you/project）"
+                      value={form.cwd}
+                      onChange={(e) => setF({ cwd: e.target.value })}
+                      onFocus={(e) => { e.target.style.borderColor = '#7C3AED'; e.target.style.backgroundColor = '#FFFFFF' }}
+                      onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
+                    />
+                  </>
+                )}
+
                 <input
                   style={inputStyle}
-                  placeholder="Auth Token"
-                  type="password"
-                  value={form.token}
-                  onChange={(e) => setForm(f => ({ ...f, token: e.target.value }))}
-                  onFocus={(e) => { e.target.style.borderColor = '#FF5A2D'; e.target.style.backgroundColor = '#FFFFFF' }}
-                  onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
-                />
-                <input
-                  style={inputStyle}
-                  placeholder="能力描述（可选）"
+                  placeholder="能力描述（作为 System Prompt，可选）"
                   value={form.description}
-                  onChange={(e) => setForm(f => ({ ...f, description: e.target.value }))}
+                  onChange={(e) => setF({ description: e.target.value })}
                   onFocus={(e) => { e.target.style.borderColor = '#FF5A2D'; e.target.style.backgroundColor = '#FFFFFF' }}
                   onBlur={(e) => { e.target.style.borderColor = '#E8E8E8'; e.target.style.backgroundColor = '#F8F8F8' }}
                 />
@@ -443,13 +582,13 @@ export default function ConnectPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px' }}>
                   <button
                     onClick={handleTest}
-                    disabled={testing || !form.endpoint}
+                    disabled={testing || !canTest}
                     style={{
                       display: 'flex', alignItems: 'center', gap: '5px',
                       backgroundColor: '#F5F5F5', border: '1px solid #E8E8E8', borderRadius: '7px',
                       padding: '7px 12px', color: '#555', fontSize: '12px',
-                      cursor: testing || !form.endpoint ? 'not-allowed' : 'pointer',
-                      opacity: testing || !form.endpoint ? 0.5 : 1,
+                      cursor: testing || !canTest ? 'not-allowed' : 'pointer',
+                      opacity: testing || !canTest ? 0.5 : 1,
                     }}
                   >
                     {testing
@@ -469,14 +608,14 @@ export default function ConnectPage() {
                   )}
                   <button
                     onClick={handleAdd}
-                    disabled={!form.name || !form.endpoint}
+                    disabled={!canAdd}
                     style={{
                       marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '4px',
-                      backgroundColor: form.name && form.endpoint ? '#FF5A2D' : '#E8E8E8',
+                      backgroundColor: canAdd ? (agentType === 'openai' ? '#4F80E1' : '#FF5A2D') : '#E8E8E8',
                       border: 'none', borderRadius: '7px', padding: '7px 14px',
-                      color: form.name && form.endpoint ? '#FFFFFF' : '#AAAAAA',
+                      color: canAdd ? '#FFFFFF' : '#AAAAAA',
                       fontSize: '12px', fontWeight: 500,
-                      cursor: form.name && form.endpoint ? 'pointer' : 'not-allowed',
+                      cursor: canAdd ? 'pointer' : 'not-allowed',
                     }}
                   >
                     <Plus size={12} /> 接入
@@ -504,7 +643,7 @@ export default function ConnectPage() {
               }}>
                 <Globe size={28} color="#E0E0E0" style={{ marginBottom: '8px' }} />
                 <div>暂无远程 Agent</div>
-                <div style={{ marginTop: '4px', fontSize: '11px' }}>填写表单接入局域网内的 OpenClaw</div>
+                <div style={{ marginTop: '4px', fontSize: '11px' }}>填写表单接入 OpenClaw 或 OpenAI 兼容 Agent</div>
               </div>
             )}
           </div>
