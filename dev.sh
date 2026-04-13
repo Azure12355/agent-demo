@@ -122,15 +122,44 @@ check_deps() {
 
 ensure_port() {
   local name=$1 port=$2
-  if check_port "$port"; then
-    warn "端口 $port ($name) 已被占用，正在释放..."
-    kill_port "$port"
-    if check_port "$port"; then
-      error "无法释放端口 $port，请手动处理"
-      return 1
-    fi
-    success "端口 $port 已释放"
+  if ! check_port "$port"; then
+    return 0
   fi
+
+  echo ""
+  warn "端口 $port ($name) 已被占用！"
+  echo ""
+  echo "  占用进程："
+  lsof -i:"$port" 2>/dev/null | head -6
+  echo ""
+
+  while true; do
+    echo "  请选择操作："
+    echo "    1) 杀死占用进程，继续启动"
+    echo "    2) 取消启动此服务"
+    echo ""
+    read -rp "  请输入选项 [1/2]: " choice
+    case $choice in
+      1)
+        info "正在杀死占用端口 $port 的进程..."
+        kill_port "$port"
+        if check_port "$port"; then
+          error "无法释放端口 $port，请手动处理"
+          return 1
+        fi
+        success "端口 $port 已释放"
+        echo ""
+        return 0
+        ;;
+      2)
+        warn "已取消启动 $name"
+        return 1
+        ;;
+      *)
+        warn "无效输入，请输入 1 或 2"
+        ;;
+    esac
+  done
 }
 
 # ==============================================================================
