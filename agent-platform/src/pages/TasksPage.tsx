@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useAgentStore } from '../store/agentStore'
 import { Clock } from 'lucide-react'
 import TaskDetailModal from '../components/Tasks/TaskDetailModal'
-import type { Task } from '../types'
+
 
 const STATUS_STYLE: Record<string, { color: string; bg: string; label: string }> = {
   running: { color: '#FF8C00', bg: 'rgba(255,140,0,0.08)', label: '运行中' },
@@ -13,7 +13,8 @@ const STATUS_STYLE: Record<string, { color: string; bg: string; label: string }>
 
 export default function TasksPage() {
   const { tasks, agents } = useAgentStore()
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null)
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const selectedTask = selectedTaskId ? (tasks.find(t => t.id === selectedTaskId) ?? null) : null
   const [filter, setFilter] = useState<string>('all')
   const filtered = filter === 'all' ? tasks : tasks.filter((t) => t.agentId === filter)
   const getAgentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id
@@ -62,7 +63,7 @@ export default function TasksPage() {
             ) : filtered.map((task, i) => (
               <tr
                 key={task.id}
-                onClick={() => setSelectedTask(task)}
+                onClick={() => setSelectedTaskId(task.id)}
                 style={{
                   borderBottom: i < filtered.length - 1 ? '1px solid #F5F5F5' : 'none',
                   cursor: 'pointer',
@@ -109,15 +110,12 @@ export default function TasksPage() {
           </tbody>
         </table>
       </div>
-      {selectedTask && (() => {
-        const liveTask = tasks.find(t => t.id === selectedTask.id) ?? selectedTask
-        return (
-          <TaskDetailModal
-            task={liveTask}
-            onClose={() => setSelectedTask(null)}
-          />
-        )
-      })()}
+      {selectedTask && (
+        <TaskDetailModal
+          task={selectedTask}
+          onClose={() => setSelectedTaskId(null)}
+        />
+      )}
     </div>
   )
 }
