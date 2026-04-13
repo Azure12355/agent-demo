@@ -138,6 +138,17 @@ async function loadOrCreateDevice(endpoint: string): Promise<KeyPair> {
 
 // ─── 单条连接状态 ──────────────────────────────────────────────────────────
 
+// 永久性认证错误码：不重连
+const PERMANENT_ERROR_CODES = new Set([
+  'AUTH_TOKEN_MISMATCH',
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+])
+// 限流错误码：等 60 秒后重试一次
+const RATE_LIMIT_ERROR_CODES = new Set([
+  'AUTH_RATE_LIMITED',
+])
+
 interface ConnState {
   agentId: string
   ws: WebSocket
@@ -156,6 +167,7 @@ interface ConnState {
   retryTimer: ReturnType<typeof setTimeout> | null
   workingTimer: ReturnType<typeof setTimeout> | null
   pendingMessage: { content: string; sessionKey?: string; userMessageId?: string } | null  // 等待连接就绪后发送
+  permanentError: string | null    // 非 null 时停止重连，值为错误码
 }
 
 class AgentConnectionManager {
@@ -252,6 +264,7 @@ class AgentConnectionManager {
       retryTimer: null,
       workingTimer: null,
       pendingMessage: null,
+      permanentError: null,
     }
     this.conns.set(agentId, conn)
 
@@ -268,8 +281,8 @@ class AgentConnectionManager {
 
     ws.onclose = () => {
       console.log(`[OpenClaw:${agentId}] WS closed, scheduling reconnect`)
-      store.updateAgentStatus(agentId, 'offline')
-      if (this.conns.has(agentId)) {
+      store.updateAgentStatus(agentId, conn.permanentError ? 'error' : 'offline')
+      if (this.conns.has(agentId) && !conn.permanentError) {
         this._scheduleReconnect(conn)
       }
     }
@@ -315,6 +328,45 @@ class AgentConnectionManager {
     // 3. 错误响应
     if (frame.type === 'res' && frame.ok === false) {
       console.error(`[OpenClaw:${agentId}] RPC error:`, JSON.stringify(frame.error))
+      const errObj = frame.error as Record<string, unknown>
+      const topCode = errObj?.code as string
+      // 真正的认证错误码在 details.code 里（顶层往往是 INVALID_REQUEST）
+      const details = errObj?.details as Record<string, unknown> | undefined
+      const errCode = (details?.code as string) ?? topCode
+
+      // NOT_PAIRED：清除本地设备缓存，重新生成密钥对再重连
+      if (errCode === 'NOT_PAIRED' || topCode === 'NOT_PAIRED') {
+        const DEVICE_KEY = `openclaw_device_${btoa(conn.url)}`
+        sessionStorage.removeItem(DEVICE_KEY)
+        console.log(`[OpenClaw:${agentId}] NOT_PAIRED — cleared device cache, will reconnect with new identity`)
+        conn.ws.close()
+        return
+      }
+      // 永久性认证错误：停止重连，标记 error 状态
+      if (PERMANENT_ERROR_CODES.has(errCode)) {
+        conn.permanentError = errCode
+        console.error(`[OpenClaw:${agentId}] permanent auth error (${errCode}), stopping reconnect`)
+        store.updateAgentStatus(agentId, 'error', { currentTask: 'token 不匹配，请检查 token' })
+        // 清除 onclose，防止触发重连
+        conn.ws.onclose = null
+        conn.ws.close()
+        return
+      }
+      // 限流错误：等 60 秒后重试
+      if (RATE_LIMIT_ERROR_CODES.has(errCode)) {
+        console.warn(`[OpenClaw:${agentId}] rate limited, will retry in 60s`)
+        store.updateAgentStatus(agentId, 'error', { currentTask: '认证限流，60s 后重试' })
+        conn.retryCount = 0
+        // 清除 onclose，防止立即触发重连；60s 后手动重连
+        conn.ws.onclose = null
+        conn.ws.close()
+        conn.retryTimer = setTimeout(() => {
+          if (this.conns.has(agentId) && !conn.permanentError) {
+            this._openConnection(agentId, conn.url, conn.token)
+          }
+        }, 60000)
+        return
+      }
       if (conn.currentTaskId) {
         store.updateTask(conn.currentTaskId, { status: 'failed', endTime: Date.now() })
         conn.currentTaskId = null
@@ -371,7 +423,17 @@ class AgentConnectionManager {
     const agentId = conn.agentId
     const privateAgentId = conn.pendingPrivateAgentId
 
-    const addMessage = (msg: Parameters<typeof store.addGroupMessage>[0]) => {
+    // ─── 原始日志录入 ──────────────────────────────────────────
+    if (conn.currentTaskId) {
+      store.addTaskRawLog(conn.currentTaskId, {
+        timestamp: Date.now(),
+        eventType: event,
+        raw: JSON.stringify(pl).slice(0, 2000),
+      })
+    }
+    // ───────────────────────────────────────────────────────────
+
+    const addMessage =(msg: Parameters<typeof store.addGroupMessage>[0]) => {
       if (privateAgentId) store.addPrivateMessage(privateAgentId, msg)
       else store.addGroupMessage(msg)
     }
@@ -853,11 +915,12 @@ class AgentConnectionManager {
   }
 
   private _scheduleReconnect(conn: ConnState) {
+    if (conn.permanentError) return  // 永久错误，不重连
     const delay = Math.min(RECONNECT_BASE * Math.pow(2, conn.retryCount), RECONNECT_MAX)
     conn.retryCount++
     console.log(`[OpenClaw:${conn.agentId}] reconnecting in ${delay}ms (attempt ${conn.retryCount})`)
     conn.retryTimer = setTimeout(() => {
-      if (this.conns.has(conn.agentId)) {
+      if (this.conns.has(conn.agentId) && !conn.permanentError) {
         this._openConnection(conn.agentId, conn.url, conn.token)
       }
     }, delay)
