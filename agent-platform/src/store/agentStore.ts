@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { Agent, Message, Task, TaskStep } from '../types'
+import type { Agent, Message, Task, TaskStep, RawLogEntry } from '../types'
 import { pickThemeColor } from '../lib/agentColors'
 
 interface AgentStore {
@@ -25,7 +25,7 @@ interface AgentStore {
   addTaskStep: (taskId: string, step: TaskStep) => void
   updateTaskStep: (taskId: string, stepId: string, updates: Partial<TaskStep>) => void
   finalizeTaskSteps: (taskId: string) => void
-  addTaskRawLog: (taskId: string, log: import('../types').RawLogEntry) => void
+  addTaskRawLog: (taskId: string, log: RawLogEntry) => void
   setActiveChat: (target: 'group' | string) => void
 }
 
