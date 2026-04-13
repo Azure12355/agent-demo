@@ -19,6 +19,7 @@ import { OpenClawConnector } from './connectors/OpenClawConnector'
 import { OpenAIConnector } from './connectors/OpenAIConnector'
 import { ClaudeCodeConnector } from './connectors/ClaudeCodeConnector'
 import type { IAgentConnector, NormalizedEvent } from './connectors/IAgentConnector'
+import { AgentLogger } from './AgentLogger'
 
 // ─── 工具名称 → 中文描述映射 ──────────────────────────────────────────────────
 
@@ -128,18 +129,22 @@ class AgentConnectionManager {
 
   private _doSend(state: AgentMgrState, agentId: string, content: string, messageId?: string): boolean {
     const store = useAgentStore.getState()
+    const agentName = store.agents.find(a => a.id === agentId)?.name ?? agentId
     const taskId = crypto.randomUUID()
     state.currentTaskId = taskId
 
+    const title = content.slice(0, 60) + (content.length > 60 ? '…' : '')
     store.addTask({
       id: taskId, agentId,
-      title: content.slice(0, 60) + (content.length > 60 ? '…' : ''),
+      title,
       status: 'pending',
       steps: [],
       startTime: Date.now(),
       messageId,
     })
     store.updateAgentStatus(agentId, 'working')
+    AgentLogger.task('create', taskId, agentName, title)
+    AgentLogger.agentMessage('OUT', agentName, content)
     return state.connector.sendMessage(content)
   }
 
@@ -153,13 +158,12 @@ class AgentConnectionManager {
   private _handleNormalizedEvent(agentId: string, event: NormalizedEvent) {
     const state = this.states.get(agentId)
     const store = useAgentStore.getState()
-    console.log(`[AgentMgr] ${agentId} event:`, event.type, event.type === 'streaming_end' ? `accumulated=${(event as any).text?.length}` : '')
+    const agentName = store.agents.find(a => a.id === agentId)?.name ?? agentId
 
     switch (event.type) {
 
       case 'connected': {
         store.updateAgentStatus(agentId, 'online')
-        const agentName = store.agents.find(a => a.id === agentId)?.name ?? agentId
         const agentType = store.agents.find(a => a.id === agentId)?.agentType ?? 'openclaw'
         const icon = agentType === 'openai' ? '🤖' : agentType === 'claude-code' ? '🤖' : agentType === 'codex' ? '🧠' : '🦞'
         store.addGroupMessage({
@@ -167,15 +171,18 @@ class AgentConnectionManager {
           content: `${icon} ${agentName} 已连接`,
           timestamp: Date.now(), type: 'system',
         })
+        AgentLogger.connection('connect', agentName)
         break
       }
 
       case 'disconnected': {
         if (event.permanent) {
           store.updateAgentStatus(agentId, 'error', { currentTask: event.reason })
+          AgentLogger.connection('error', agentName, event.reason)
         } else {
           store.updateAgentStatus(agentId, 'offline')
           if (event.reason) store.updateAgentStatus(agentId, 'error', { currentTask: event.reason })
+          AgentLogger.connection('disconnect', agentName, event.reason)
         }
         break
       }
@@ -197,6 +204,7 @@ class AgentConnectionManager {
         else store.addGroupMessage(msg)
 
         store.updateAgentStatus(agentId, 'working')
+        AgentLogger.agentStreaming(agentName, 'start', event.text)
         break
       }
 
@@ -209,6 +217,7 @@ class AgentConnectionManager {
           store.updateStreamingMessage(state.currentStreamingMsgId, event.text)
         }
         store.updateAgentStatus(agentId, 'working')
+        AgentLogger.agentStreaming(agentName, 'delta', event.text)
         break
       }
 
@@ -239,6 +248,8 @@ class AgentConnectionManager {
 
         store.finalizeAllStreaming()
         store.updateAgentStatus(agentId, 'online', { currentTask: undefined })
+        AgentLogger.agentStreaming(agentName, 'end', finalContent)
+        AgentLogger.agentMessage('IN', agentName, finalContent)
 
         if (state.currentTaskId) {
           store.finalizeTaskSteps(state.currentTaskId)
@@ -246,6 +257,7 @@ class AgentConnectionManager {
             status: event.aborted ? 'failed' : 'done',
             endTime: Date.now(),
           })
+          AgentLogger.task(event.aborted ? 'failed' : 'done', state.currentTaskId, agentName, state.lastUserMessage.slice(0, 60))
           state.currentTaskId = null
         }
 
@@ -270,6 +282,7 @@ class AgentConnectionManager {
           })
         }
         store.updateAgentStatus(agentId, 'working', { currentTask: label })
+        AgentLogger.agentTool(agentName, 'start', event.toolName)
         break
       }
 
@@ -277,6 +290,7 @@ class AgentConnectionManager {
         if (state?.currentTaskId) {
           store.updateTaskStep(state.currentTaskId, event.toolId, { status: 'done', endTime: Date.now() })
         }
+        AgentLogger.agentTool(agentName, 'end', event.toolId)
         break
       }
 
@@ -284,6 +298,7 @@ class AgentConnectionManager {
         if (state?.currentTaskId) {
           store.updateTaskStep(state.currentTaskId, event.toolId, { status: 'error', endTime: Date.now() })
         }
+        AgentLogger.agentTool(agentName, 'error', event.toolId)
         break
       }
 
@@ -301,6 +316,7 @@ class AgentConnectionManager {
           store.updateTaskStep(state.currentTaskId, stepId, { label: '💭 ' + snippet })
         }
         store.updateAgentStatus(agentId, 'working', { currentTask: '思考中…' })
+        AgentLogger.agentStatus(agentId, agentName, 'thinking', snippet)
         break
       }
 
@@ -309,6 +325,7 @@ class AgentConnectionManager {
           const stepId = `thinking_${state.currentTaskId}`
           store.updateTaskStep(state.currentTaskId, stepId, { status: 'done', endTime: Date.now() })
         }
+        AgentLogger.agentStatus(agentId, agentName, 'thinking_end')
         break
       }
 
@@ -319,10 +336,12 @@ class AgentConnectionManager {
         if (state.currentTaskId) {
           store.finalizeTaskSteps(state.currentTaskId)
           store.updateTask(state.currentTaskId, { status: 'failed', endTime: Date.now() })
+          AgentLogger.task('failed', state.currentTaskId, agentName, '工作超时')
           state.currentTaskId = null
         }
         state.currentStreamingMsgId = null
         state.currentStreamingContent = ''
+        AgentLogger.agentStatus(agentId, agentName, 'timeout', '工作超时，已重置')
         break
       }
 
@@ -349,6 +368,7 @@ class AgentConnectionManager {
 
     if (dispatcher && agentId === dispatcher.id) {
       dStore.setAwaitingDispatcherSummary(false)
+      AgentLogger.dispatchDecision(dispatcher.name, content)
       const dispatchStages = extractDispatchStages(content, agents, dStore.dispatchDepth)
       if (dispatchStages.length > 0) {
         const originalMsg = dStore.originalUserMessage || ''
@@ -357,10 +377,14 @@ class AgentConnectionManager {
         } else {
           dStore.startNextRound(dispatchStages)
         }
+        AgentLogger.dispatchRound('start', dStore.roundIndex, `stages=${dispatchStages.length}`)
         this._dispatchCurrentStage()
         return
       }
-      if (dStore.isDispatching()) dStore.finalClear()
+      if (dStore.isDispatching()) {
+        AgentLogger.dispatchFinal(dispatcher.name, content)
+        dStore.finalClear()
+      }
       return
     }
 
@@ -382,6 +406,7 @@ class AgentConnectionManager {
           })
         }
         const { stageComplete, allDone } = dStore.completeWorkerInStage(agentId, content)
+        AgentLogger.dispatchReport(workerAgent?.name ?? agentId, dispatcher?.name ?? 'dispatcher', content)
         if (allDone) this._triggerRoundSummary()
         else if (stageComplete) this._dispatchCurrentStage()
       }
@@ -406,6 +431,7 @@ class AgentConnectionManager {
       dispatcher, agents,
     )
     dStore.setAwaitingDispatcherSummary(true)
+    AgentLogger.dispatchRound('complete', roundIndex, `workers=${currentRoundWorkers.length}`)
     store.addGroupMessage({
       id: crypto.randomUUID(), agentId: 'system',
       content: `[第 ${roundIndex} 轮完成，等待 ${dispatcher.name} 评估]`,
@@ -462,6 +488,7 @@ class AgentConnectionManager {
         state.lastUserMessage = worker.instruction
         state.pendingPrivateAgentId = null
         this._doSend(state, worker.agentId, workerMsg)
+        AgentLogger.dispatchWorker(dispatcher.name, worker.agentName, worker.instruction)
       }
 
       this._setWorkerTimeout(worker.agentId, worker.agentName)

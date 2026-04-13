@@ -16,10 +16,14 @@ import cors from 'cors'
 import Anthropic from '@anthropic-ai/sdk'
 import { TOOL_DEFINITIONS, executeTool } from './tools.js'
 import { detectCLI, runClaudeCode, runCodex } from './cli-runner.js'
+import { writeLog, redirectConsoleToBridgeLog } from './logwriter.js'
 
 const app = express()
 app.use(cors())
 app.use(express.json({ limit: '10mb' }))
+
+// 启动后将 console 输出同步写入 bridge.log
+redirectConsoleToBridgeLog()
 
 const PORT = Number(process.env.PORT ?? 3001)
 
@@ -145,6 +149,18 @@ app.post('/v1/chat/completions', async (req, res) => {
     push(`\n\n❌ ${(err as Error).message}`)
     done()
   }
+})
+
+// ─── 前端日志接收接口 ──────────────────────────────────────────────────────────
+// 前端 AgentLogger 通过 POST /v1/logs 把事件推过来，bridge 增量写到 logs/ 文件
+
+app.post('/v1/logs', (req, res) => {
+  const entries = req.body as Array<{ channel: string; line: string }>
+  if (!Array.isArray(entries)) { res.status(400).json({ error: 'expected array' }); return }
+  for (const { channel, line } of entries) {
+    if (channel && line) writeLog(channel, line)
+  }
+  res.json({ ok: true })
 })
 
 // ─── 启动 ──────────────────────────────────────────────────────────────────────
