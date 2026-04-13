@@ -15,3 +15,7 @@ export function getClaudeSession(agentId: string): string | undefined {
 export function setClaudeSession(agentId: string, sessionId: string) {
   claudeSessions.set(agentId, sessionId)
 }
+
+export function clearClaudeSession(agentId: string) {
+  claudeSessions.delete(agentId)
+}

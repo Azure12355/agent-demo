@@ -20,6 +20,7 @@ export type NormalizedEvent =
   | { type: 'thinking_update'; text: string }     // 思考内容片段
   | { type: 'thinking_end' }
   | { type: 'working_timeout' }                   // 长时间无响应，超时
+  | { type: 'agent_error'; error: string }        // Agent 执行错误（如 API 限流）
   | { type: 'raw_event'; eventType: string; data: string }  // 原始事件（用于调试日志）
 
 // ─── 连接器接口 ────────────────────────────────────────────────────────────────

@@ -189,7 +189,7 @@ export class OpenClawConnector implements IAgentConnector {
       deviceId: device.deviceId,
       privateKey: device.privateKey,
       publicKeyB64u: device.publicKeyB64u,
-      sessionKey: 'agent:main:web-platform',
+      sessionKey: 'main',
       streamingId: null,
       streamingContent: '',
       retryCount: this.conn?.retryCount ?? 0,

@@ -11,7 +11,7 @@
  */
 
 import { spawn, execSync } from 'child_process'
-import { getClaudeSession, setClaudeSession } from './sessions.js'
+import { getClaudeSession, setClaudeSession, clearClaudeSession } from './sessions.js'
 
 // 补充常见安装路径
 const EXTRA_PATH = [
@@ -97,8 +97,9 @@ export async function* runClaudeCode(
   agentId: string,
   message: string,
   cwd: string,
+  _isRetry = false,
 ): AsyncGenerator<string> {
-  const existingSession = getClaudeSession(agentId)
+  const existingSession = _isRetry ? undefined : getClaudeSession(agentId)
 
   const args = [
     '--print',
@@ -118,6 +119,9 @@ export async function* runClaudeCode(
   let buffer = ''
   let sessionCaptured = false
   let totalChunks = 0
+
+  // resume 时保留原来的 session id，不被新 run 的临时 session 覆盖
+  if (existingSession) sessionCaptured = true
 
   console.log(`[runClaudeCode] agentId=${agentId} msgLen=${message.length} session=${existingSession ?? 'new'} cwd=${cwd}`)
 
@@ -177,9 +181,16 @@ export async function* runClaudeCode(
         continue
       }
 
-      // result（完成行）— 不输出
+      // result（完成行）— 不输出，但检测执行错误时清除 session 并重试
       if (type === 'result') {
         console.log(`[runClaudeCode] result:`, JSON.stringify(obj).slice(0, 300))
+        if (obj.is_error && !_isRetry) {
+          // session 已失效（如 bridge 重启后旧 session），清除后重新执行
+          console.log(`[runClaudeCode] error_during_execution, clearing session for agentId=${agentId} and retrying...`)
+          clearClaudeSession(agentId)
+          yield* runClaudeCode(agentId, message, cwd, true)
+          return
+        }
         continue
       }
 
