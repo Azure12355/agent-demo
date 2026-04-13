@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useAgentStore } from '../store/agentStore'
 import { Clock } from 'lucide-react'
+import TaskDetailModal from '../components/Tasks/TaskDetailModal'
+import type { Task } from '../types'
 
 const STATUS_STYLE: Record<string, { color: string; bg: string; label: string }> = {
   running: { color: '#FF8C00', bg: 'rgba(255,140,0,0.08)', label: '运行中' },
@@ -11,6 +13,7 @@ const STATUS_STYLE: Record<string, { color: string; bg: string; label: string }>
 
 export default function TasksPage() {
   const { tasks, agents } = useAgentStore()
+  const [selectedTask, setSelectedTask] = useState<Task | null>(null)
   const [filter, setFilter] = useState<string>('all')
   const filtered = filter === 'all' ? tasks : tasks.filter((t) => t.agentId === filter)
   const getAgentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id
@@ -57,7 +60,17 @@ export default function TasksPage() {
                 </td>
               </tr>
             ) : filtered.map((task, i) => (
-              <tr key={task.id} style={{ borderBottom: i < filtered.length - 1 ? '1px solid #F5F5F5' : 'none' }}>
+              <tr
+                key={task.id}
+                onClick={() => setSelectedTask(task)}
+                style={{
+                  borderBottom: i < filtered.length - 1 ? '1px solid #F5F5F5' : 'none',
+                  cursor: 'pointer',
+                  transition: 'background-color 0.1s',
+                }}
+                onMouseEnter={e => (e.currentTarget.style.backgroundColor = '#FFF8F6')}
+                onMouseLeave={e => (e.currentTarget.style.backgroundColor = '')}
+              >
                 <td style={{ padding: '14px 20px', fontWeight: 500, color: '#1A1A1A' }}>{task.name}</td>
                 <td style={{ padding: '14px 20px', color: '#777' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -96,6 +109,15 @@ export default function TasksPage() {
           </tbody>
         </table>
       </div>
+      {selectedTask && (() => {
+        const liveTask = tasks.find(t => t.id === selectedTask.id) ?? selectedTask
+        return (
+          <TaskDetailModal
+            task={liveTask}
+            onClose={() => setSelectedTask(null)}
+          />
+        )
+      })()}
     </div>
   )
 }
