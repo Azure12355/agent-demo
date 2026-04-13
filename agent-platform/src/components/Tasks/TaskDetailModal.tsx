@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useMemo, useEffect, useLayoutEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 import { useAgentStore } from '../../store/agentStore'
 import type { Task } from '../../types'
@@ -34,20 +34,22 @@ export default function TaskDetailModal({ task, onClose }: Props) {
   const { groupMessages, privateMessages, agents } = useAgentStore()
   const logRef = useRef<HTMLDivElement>(null)
 
-  const allMessages = [...groupMessages, ...Object.values(privateMessages).flat()]
-  const taskMessages = allMessages
-    .filter(m => m.taskId === task.id)
-    .sort((a, b) => a.timestamp - b.timestamp)
+  const taskMessages = useMemo(() => {
+    const allMessages = [...groupMessages, ...Object.values(privateMessages).flat()]
+    return allMessages
+      .filter(m => m.taskId === task.id)
+      .sort((a, b) => a.timestamp - b.timestamp)
+  }, [groupMessages, privateMessages, task.id])
 
   const agentName = agents.find(a => a.id === task.agentId)?.name ?? task.agentId
   const duration = (task.endTime ?? Date.now()) - task.startTime
   const statusStyle = STATUS_STYLE[task.status] ?? { color: '#AAAAAA', label: task.status }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (activeTab === 'logs' && logRef.current) {
       logRef.current.scrollTop = logRef.current.scrollHeight
     }
-  }, [activeTab, task.rawLogs?.length])
+  }, [activeTab, task.rawLogs])
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
