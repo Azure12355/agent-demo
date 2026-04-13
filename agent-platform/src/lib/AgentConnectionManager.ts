@@ -376,10 +376,10 @@ class AgentConnectionManager {
     const dispatcher = agents.find(a => a.isDispatcher)
 
     if (dispatcher && agentId === dispatcher.id) {
-      dStore.setAwaitingDispatcherSummary(false)
       AgentLogger.dispatchDecision(dispatcher.name, content)
       const dispatchStages = extractDispatchStages(content, agents, dStore.dispatchDepth)
       if (dispatchStages.length > 0) {
+        dStore.setAwaitingDispatcherSummary(false)
         const originalMsg = dStore.originalUserMessage || ''
         if (dStore.roundIndex === 0) {
           dStore.startDispatch(dispatchStages, originalMsg, dispatcher.id, dStore.dispatchDepth)
@@ -390,7 +390,10 @@ class AgentConnectionManager {
         this._dispatchCurrentStage()
         return
       }
-      if (dStore.isDispatching()) {
+      // 只有我们主动请求汇总时（awaitingDispatcherSummary=true）才清空调度
+      // 若用户自行 @灵光 问话导致灵光回复，不应中断正在进行的调度
+      if (dStore.isDispatching() && dStore.awaitingDispatcherSummary) {
+        dStore.setAwaitingDispatcherSummary(false)
         AgentLogger.dispatchFinal(dispatcher.name, content)
         dStore.finalClear()
       }
