@@ -225,6 +225,15 @@ class AgentConnectionManager {
         if (!state) break
         const finalContent = event.text || state.currentStreamingContent
 
+        // aborted + 无实质内容：OpenClaw 有时发空的 aborted 事件后紧接正常流
+        // 此时不关闭任务，等待后续真正的响应
+        if (event.aborted && !finalContent) {
+          state.currentStreamingMsgId = null
+          state.currentStreamingContent = ''
+          AgentLogger.agentStreaming(agentName, 'end', '(aborted, no content, task kept)')
+          break
+        }
+
         if (state.currentStreamingMsgId) {
           if (state.pendingPrivateAgentId) {
             store.finalizeStreamingMessage(state.currentStreamingMsgId, state.pendingPrivateAgentId)
