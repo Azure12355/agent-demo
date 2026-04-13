@@ -25,6 +25,7 @@ interface AgentStore {
   addTaskStep: (taskId: string, step: TaskStep) => void
   updateTaskStep: (taskId: string, stepId: string, updates: Partial<TaskStep>) => void
   finalizeTaskSteps: (taskId: string) => void
+  addTaskRawLog: (taskId: string, log: import('../types').RawLogEntry) => void
   setActiveChat: (target: 'group' | string) => void
 }
 
@@ -156,6 +157,13 @@ export const useAgentStore = create<AgentStore>()(
             t.id === taskId
               ? { ...t, steps: (t.steps ?? []).map((st) => st.status === 'running' ? { ...st, status: 'done' as const, endTime: Date.now() } : st) }
               : t
+          ),
+        })),
+
+      addTaskRawLog: (taskId, log) =>
+        set((s) => ({
+          tasks: s.tasks.map((t) =>
+            t.id === taskId ? { ...t, rawLogs: [...(t.rawLogs ?? []), log] } : t
           ),
         })),
 
